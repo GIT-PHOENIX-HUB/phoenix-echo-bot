@@ -214,12 +214,6 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_WORKSPACE) {
     config.workspace = process.env.PHOENIX_WORKSPACE;
   }
-  if (process.env.PHOENIX_RUNTIME_URL) {
-    config.runtime.baseUrl = process.env.PHOENIX_RUNTIME_URL;
-  }
-  if (process.env.PHOENIX_RUNTIME_TIMEOUT_MS) {
-    config.runtime.timeoutMs = Number(process.env.PHOENIX_RUNTIME_TIMEOUT_MS);
-  }
   if (process.env.PHOENIX_MODEL) {
     config.agent.model = process.env.PHOENIX_MODEL;
   }
@@ -277,10 +271,11 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID) {
     config.channels.miniApp.notifyChatId = process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID;
   }
-  if (process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS) {
+  // Blank counts here: clearing the setting must take the access away.
+  if (process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS !== undefined) {
     config.channels.telegram.operatorChatIds = process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS;
   }
-  if (process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS) {
+  if (process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS !== undefined) {
     config.channels.whatsapp.operatorChatIds = process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS;
   }
   if (process.env.PHOENIX_TEAMS_ENABLED) {

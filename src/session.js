@@ -100,9 +100,10 @@ export class SessionManager {
   /**
    * Load session history
    * @param {string} sessionId 
+   * @param {{strict?: boolean}} [options] - strict: throw when the file cannot be read
    * @returns {Array} Array of message objects
    */
-  async load(sessionId) {
+  async load(sessionId, { strict = false } = {}) {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
     
@@ -126,6 +127,7 @@ export class SessionManager {
       console.log(`[Session] Loaded ${messages.length} messages from ${sessionId}`);
       return messages;
     } catch (error) {
+      if (strict) throw error;
       console.error(`[Session] Error loading ${sessionId}:`, error);
       return [];
     }

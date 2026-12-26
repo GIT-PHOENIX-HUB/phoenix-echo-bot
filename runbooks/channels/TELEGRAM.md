@@ -18,7 +18,7 @@ commands on the host. List private chats only: listing a group gives those tools
 - `channels.telegram.enabled` (default false)
 - `channels.telegram.botToken` ← env `PHOENIX_TELEGRAM_BOT_TOKEN`
 - `channels.telegram.pollIntervalMs` (default 300)
-- `channels.telegram.operatorChatIds` ← env `PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS` (comma separated; default none)
+- `channels.telegram.operatorChatIds` ← env `PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS` (comma separated; default none; set but blank removes everyone)
 - `channels.telegram.apiBaseUrl` ← env `PHOENIX_TELEGRAM_API_BASE_URL` (leave blank for normal Telegram)
 - `channels.telegram.miniAppUrl` ← env `PHOENIX_TELEGRAM_MINIAPP_URL` — Web App buttons for the registered commands
 - `runtime.baseUrl` — the Phoenix runtime the intake forward targets (`http://127.0.0.1:9120`)

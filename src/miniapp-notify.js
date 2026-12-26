@@ -5,6 +5,8 @@
  * purpose: customer input is never parsed as Telegram markup.
  */
 
+import { submissionKind } from './miniapp-validate.js';
+
 const CATEGORIES = {
   lighting: 'Lighting',
   circuits: 'Circuits',
@@ -26,22 +28,22 @@ const clean = (value, max = 200) => String(value ?? '').trim().slice(0, max);
 /** Everything the customer typed or chose that runtime intake has no field for. */
 export function detailsNotInRuntime(data) {
   const details = {};
-  const type = clean(data?.type).toLowerCase().replaceAll('-', '_');
+  const kind = submissionKind(data);
   const keep = (key, value) => {
     if (value !== undefined && value !== null && value !== '') details[key] = value;
   };
-  if (type.startsWith('maintenance')) {
+  if (kind === 'maintenance') {
     keep('notes', clean(data.notes, 2000));
     keep('preferredDate', clean(data.preferredDate, 10));
     keep('preferredTime', clean(data.preferredTime, 20));
   }
-  if (type === 'generator_lead') {
+  if (kind === 'generator') {
     if (Array.isArray(data.circuits)) keep('circuits', data.circuits.slice(0, 40).map((c) => clean(c, 60)));
     keep('recommended', clean(data.recommended, 60));
     keep('alternative', clean(data.alternative, 60));
     if (data.exceedsTool === true) details.exceedsTool = true;
   }
-  if (type === 'service_request' && clean(data.address) && data.location) {
+  if (kind === 'service' && clean(data.address) && data.location) {
     const { lat, lng } = data.location;
     if (Number.isFinite(lat) && Number.isFinite(lng)) details.location = { lat, lng };
   }
@@ -49,17 +51,17 @@ export function detailsNotInRuntime(data) {
 }
 
 export function formatIntakeNotification(data, receipt = {}) {
-  const type = clean(data?.type).toLowerCase().replaceAll('-', '_');
+  const kind = submissionKind(data);
   const details = detailsNotInRuntime(data);
   const lines = [];
-  if (type === 'service_request') {
+  if (kind === 'service') {
     lines.push(
       '🔥 NEW SERVICE REQUEST',
       CATEGORIES[data.category] || clean(data.category),
       URGENCIES[data.urgency] || URGENCIES.flexible,
       (data.property_type || data.property) === 'commercial' ? 'Commercial' : 'Residential'
     );
-  } else if (type === 'generator_lead') {
+  } else if (kind === 'generator') {
     lines.push(
       '⛑️ GENERATOR LEAD (app estimate, needs an electrician to confirm)',
       details.exceedsTool

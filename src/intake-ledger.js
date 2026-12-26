@@ -41,10 +41,13 @@ export class IntakeLedger {
   async load() {
     this.loading ??= (async () => {
       if (typeof this.persistence?.load !== 'function') return;
-      for (const entry of await this.persistence.load(INTAKE_SESSION)) {
+      for (const entry of await this.persistence.load(INTAKE_SESSION, { strict: true })) {
         if (entry?.key && entry.fingerprint) this.remember(entry);
       }
     })().catch((error) => {
+      // Keep taking requests: refusing every customer is worse than the small chance
+      // of a repeat right after a restart, which the runtime may also catch.
+      this.loading = null; // read again on the next request
       logger.error('MiniApp intake record could not be read', { error: error.message });
     });
     return this.loading;

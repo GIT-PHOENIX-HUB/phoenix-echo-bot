@@ -16,15 +16,19 @@ function audienceFor(chatId, operatorChatIds) {
 
 // Customers get their own session name so an operator's earlier notes in the
 // same chat can never be replayed to the customer assistant, or the reverse.
-function sessionFor(channel, audience, chatId) {
-  return audience === 'customer' ? `${channel}-customer-${chatId}` : `${channel}-${chatId}`;
+// `person` is set for group chats, where each customer keeps a separate conversation.
+function sessionFor(channel, audience, chatId, person) {
+  if (audience !== 'customer') return `${channel}-${chatId}`;
+  return `${channel}-customer-${chatId}${person ? `-${person}` : ''}`;
 }
 
 /** The Telegram adapter sends whatever this returns, so it must not reply itself. */
 export function createTelegramMessageHandler(handleMessage, config = {}) {
   return async (message) => {
     const audience = audienceFor(message.chatId, config.operatorChatIds);
-    return handleMessage(sessionFor('telegram', audience, message.chatId), message.text, {
+    // In a private chat Telegram uses the same number for the chat and the person.
+    const person = message.userId === message.chatId ? '' : message.userId;
+    return handleMessage(sessionFor('telegram', audience, message.chatId, person), message.text, {
       source: 'telegram',
       channel: 'telegram',
       audience,
@@ -41,7 +45,8 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}) {
     const audience = audienceFor(message.chatId, config.operatorChatIds);
     let response;
     try {
-      response = await handleMessage(sessionFor('whatsapp', audience, message.chatId), message.body, {
+      const person = message.isGroup ? message.from : '';
+      response = await handleMessage(sessionFor('whatsapp', audience, message.chatId, person), message.body, {
         source: 'whatsapp',
         channel: 'whatsapp',
         audience,

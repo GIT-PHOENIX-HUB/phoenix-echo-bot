@@ -26,9 +26,17 @@ export function isCalendarDate(value) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/** 'service', 'generator', 'maintenance' or '' for every spelling the intake accepts. */
+export function submissionKind(data) {
+  const type = text(data?.type).toLowerCase().replaceAll('-', '_');
+  if (type === 'service_request') return 'service';
+  if (['generator_lead', 'size', 'sizing'].includes(type)) return 'generator';
+  return type.startsWith('maintenance') ? 'maintenance' : '';
+}
+
 export function validateMiniAppSubmission(data) {
   const fields = {};
-  const type = text(data?.type).toLowerCase().replaceAll('-', '_');
+  const kind = submissionKind(data);
   const tooLong = (key, max, label) => {
     if (text(data?.[key]).length > max) fields[key] = `${label} is too long (${max} characters at most).`;
   };
@@ -39,7 +47,7 @@ export function validateMiniAppSubmission(data) {
   tooLong('address', 200, 'Address');
   tooLong('notes', 2000, 'Your note');
 
-  if (type === 'service_request') {
+  if (kind === 'service') {
     const category = text(data.category);
     if (!category || category.length > 40) fields.category = 'Please choose what you need.';
     if (data.urgency && !URGENCIES.includes(data.urgency)) fields.urgency = 'Please choose how urgent this is.';
@@ -48,7 +56,7 @@ export function validateMiniAppSubmission(data) {
     tooLong('description', 2000, 'Your note');
   }
 
-  if (type === 'generator_lead' || type === 'size' || type === 'sizing') {
+  if (kind === 'generator') {
     const watts = Number(data.load_watts ?? data.totalLoadWatts);
     if (!Number.isFinite(watts) || watts <= 0 || watts > 1_000_000) {
       fields.totalLoadWatts = 'Please calculate your generator size first.';
@@ -57,7 +65,7 @@ export function validateMiniAppSubmission(data) {
     if (!Number.isFinite(sqft) || sqft < 0 || sqft > 100_000) fields.sqft = 'Please choose your home size.';
   }
 
-  if (type.startsWith('maintenance')) {
+  if (kind === 'maintenance') {
     const key = data.service_key || data.serviceKey || MAINTENANCE_SERVICE_KEYS[data.serviceCode];
     if (!SERVICE_KEYS.includes(key)) fields.service = 'Please choose a service.';
     if (data.preferredDate && !isCalendarDate(text(data.preferredDate))) {

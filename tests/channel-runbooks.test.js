@@ -97,6 +97,36 @@ test('only a real true in the config file switches the Mini App on', async () =>
   }
 });
 
+test('a blank operator setting removes operators, and a broken runtime block does not stop startup', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'phoenix-operators-'));
+  const configPath = join(directory, 'config.json');
+  const keys = [
+    'PHOENIX_CONFIG_PATH', 'PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS',
+    'PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS', 'PHOENIX_RUNTIME_URL'
+  ];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  process.env.PHOENIX_CONFIG_PATH = configPath;
+  const channels = { telegram: { operatorChatIds: ['42'] }, whatsapp: { operatorChatIds: ['43'] } };
+  try {
+    await writeFile(configPath, JSON.stringify({ channels, runtime: null }));
+    process.env.PHOENIX_RUNTIME_URL = 'http://runtime.test';
+    const { config: kept } = await loadConfig({ projectRoot: ROOT });
+    assert.deepEqual(kept.channels.telegram.operatorChatIds, ['42']);
+    assert.equal(kept.runtime.baseUrl, 'http://runtime.test');
+    process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS = '';
+    process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS = '';
+    const { config: cleared } = await loadConfig({ projectRoot: ROOT });
+    assert.deepEqual(cleared.channels.telegram.operatorChatIds, []);
+    assert.deepEqual(cleared.channels.whatsapp.operatorChatIds, []);
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
+
 test('WhatsApp inbound policy requires text and explicit group allowlisting', () => {
   assert.deepEqual(normalizeWhatsAppGroupIds('group-a@g.us, group-b@g.us, group-a@g.us'), [
     'group-a@g.us',

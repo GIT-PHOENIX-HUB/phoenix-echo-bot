@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
+import { IntakeLedger, INTAKE_SESSION } from '../src/intake-ledger.js';
+import { SessionManager } from '../src/session.js';
 import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler } from '../src/channel-handlers.js';
 import { formatIntakeNotification } from '../src/miniapp-notify.js';
@@ -43,6 +48,44 @@ test('Telegram and WhatsApp strangers are customers; only listed chats are opera
   ]);
 });
 
+test('people in one group chat each get their own conversation', async () => {
+  const sessions = [];
+  const handleMessage = async (sessionId) => { sessions.push(sessionId); return 'ok'; };
+  const whatsapp = createWhatsAppMessageHandler(handleMessage, {});
+  await whatsapp({ chatId: 'team@g.us', isGroup: true, from: '111', body: 'hi' });
+  await whatsapp({ chatId: 'team@g.us', isGroup: true, from: '222', body: 'hi' });
+  const bot = new FakeBot();
+  new TelegramAdapter({ botToken: 'test' }, createTelegramMessageHandler(handleMessage, {}), { bot });
+  for (const id of [333, 444]) {
+    await bot.handlers.get('message')({ chat: { id: -5 }, from: { id, first_name: 'Test' }, text: 'hi' });
+  }
+  assert.equal(new Set(sessions).size, 4);
+});
+
+test('a record that cannot be read is reported and read again, not taken as empty for good', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'phoenix-ledger-'));
+  const persistence = new SessionManager(workspace);
+  // A folder where the file should be: reading it fails.
+  await mkdir(persistence.getSessionPath(INTAKE_SESSION), { recursive: true });
+  await assert.rejects(persistence.load(INTAKE_SESSION, { strict: true }));
+
+  const entries = [];
+  let broken = true;
+  const flaky = {
+    async load() { if (broken) throw new Error('disk trouble'); return entries; },
+    async append(_session, entry) { entries.push(entry); }
+  };
+  const first = new IntakeLedger({ persistence: flaky });
+  broken = false;
+  await first.once({ key: 'k', content: 1 }, async () => 'receipt');
+  broken = true;
+  const restarted = new IntakeLedger({ persistence: flaky });
+  await restarted.load();
+  broken = false;
+  const repeat = await restarted.once({ key: 'k', content: 1 }, async () => assert.fail('sent twice'));
+  assert.equal(repeat.duplicate, true);
+});
+
 const fieldsOf = (data) => Object.keys(validateMiniAppSubmission(data)).sort();
 const person = { name: 'Test Customer', phone: '720-555-0123' };
 
@@ -73,6 +116,10 @@ test('the staff note carries the details the runtime cannot store', () => {
   }, { receipt_id: 'R-1' });
   for (const part of ['MAINTENANCE REQUEST', 'Annual Maintenance Service', '720-555-0123', 'Call first', '2030-06-03', 'morning', 'R-1']) {
     assert.ok(text.includes(part), part);
+  }
+  for (const type of ['size', 'sizing', 'generator-lead']) {
+    const lead = formatIntakeNotification({ type, coverage: 'managed', totalLoadWatts: 5300, circuits: ['Refrigerator'], ...person });
+    assert.match(lead, /GENERATOR LEAD[\s\S]*Refrigerator/, type);
   }
   assert.ok(formatIntakeNotification({ type: 'service_request', notes: 'x'.repeat(9000), ...person }, {}).length <= 4096);
 });

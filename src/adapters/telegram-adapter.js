@@ -125,6 +125,7 @@ export class TelegramAdapter {
     const response = await this.messageHandler({
       text: msg.text,
       chatId: String(chatId),
+      userId: String(msg.from?.id || ''),
       fromName,
       source: 'telegram',
       messageType: 'text',
@@ -176,6 +177,7 @@ export class TelegramAdapter {
       const response = await this.messageHandler({
         text: transcript,
         chatId: String(chatId),
+        userId: String(msg.from?.id || ''),
         fromName,
         source: 'telegram',
         messageType: 'voice',
