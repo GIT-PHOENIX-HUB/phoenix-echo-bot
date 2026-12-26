@@ -22,7 +22,9 @@ const DANGER = [
 
 export function looksLikeEmergency(value) {
   let text = String(value ?? '').toLowerCase();
-  if (!ALARM_SOUNDING.test(text)) text = text.replace(ALARM, ' ');
+  // An alarm that is sounding is a danger by itself. One to buy or fit is not.
+  if (text.search(ALARM) !== -1 && ALARM_SOUNDING.test(text)) return true;
+  text = text.replace(ALARM, ' ');
   text = text.replace(HARMLESS, ' ');
   return DANGER.some((pattern) => pattern.test(text));
 }

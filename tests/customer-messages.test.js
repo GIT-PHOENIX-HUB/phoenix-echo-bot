@@ -12,10 +12,11 @@ import { describeTelegramMedia } from '../src/adapters/telegram-adapter.js';
 const DANGER = [
   'my panel is smoking, help', 'I see smoke', 'the outlet caught fire', 'sparks from the breaker', 'I got shocked by the dryer',
   'there is a downed power line in the yard', 'the line is down', 'I smell gas', 'gas leak by the generator', 'smells like propane',
-  'burning smell from the attic', 'the smoke alarm is going off', 'the carbon monoxide alarm is beeping', 'hay humo en la cocina'
+  'burning smell from the attic', 'the smoke alarm is going off', 'the carbon monoxide alarm is beeping',
+  'CO detector going off', 'our CO alarm went off', 'smoke/CO alarm keeps beeping', 'gas alarm is sounding', 'hay humo en la cocina'
 ];
 const SAFE = [
-  'Install smoke detectors in 3 rooms', 'replace the fire alarm', 'EV charger quote', 'natural gas generator, 22kW',
+  'Install smoke detectors in 3 rooms', 'replace the fire alarm', 'add a CO detector', 'Colorado springs quote', 'my doorbell is ringing', 'EV charger quote', 'natural gas generator, 22kW',
   'annual service with spark plugs', 'outlet by the fireplace', 'two lights are burned out', 'Panel hums at night', '', null
 ];
 
