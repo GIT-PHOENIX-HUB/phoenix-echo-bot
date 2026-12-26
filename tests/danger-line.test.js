@@ -422,9 +422,15 @@ describe('through the running gateway', () => {
     const dir = join(gateway.workspace, '.phoenix-sessions');
     const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && entry.name.includes(String(user)));
     assert.ok(files.length > 0, 'the conversation is on disk');
-    // The saved times are left out: a time ending in .911Z is not the 911 line.
-    const withoutTimes = (saved) => saved.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '');
-    for (const { parentPath, name } of files) assert.ok(!withoutTimes(await readFile(join(parentPath, name), 'utf8')).includes('911'), name);
+    // Only the text of each saved turn: a random ID or a time can hold the digits 911 by chance.
+    const turns = [];
+    for (const { parentPath, name } of files) {
+      const saved = await readFile(join(parentPath, name), 'utf8');
+      turns.push(...(name.endsWith('.jsonl') ? saved.split('\n').filter(Boolean).map((line) => JSON.parse(line)) : JSON.parse(saved).recent));
+    }
+    const texts = turns.map(({ content }) => (typeof content === 'string' ? content : JSON.stringify(content)));
+    assert.ok(texts.some((text) => text.includes(CALM)), 'the answer is among them');
+    for (const text of texts) assert.ok(!text.includes('911'), text);
     await pause(200);
     assert.deepEqual(staffNotes(), []);
   });
