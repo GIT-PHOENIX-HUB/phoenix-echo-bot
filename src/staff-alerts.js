@@ -8,6 +8,9 @@
 import { getDefaultLogger } from './logger.js';
 
 const logger = getDefaultLogger();
+// Longer than the slowest send can take: Telegram's client gives up on each call after 45
+// seconds, and one alert can be two calls. So a retry never overlaps the try before it.
+const SEND_TIMEOUT_MS = 95_000;
 const RETRY_MS = [500, 1500, 5000, 30_000, 120_000, 600_000];
 
 export class StaffAlerts {
@@ -16,7 +19,7 @@ export class StaffAlerts {
    * @param {(alert: object) => Promise<void>} options.send
    * @param {() => (string|null)} options.problem why alerts cannot work right now, or null
    */
-  constructor({ send, problem = () => null, retryMs = RETRY_MS, waitMs = 4000, sendTimeoutMs = 15_000, spacingMs = 1100 }) {
+  constructor({ send, problem = () => null, retryMs = RETRY_MS, waitMs = 4000, sendTimeoutMs = SEND_TIMEOUT_MS, spacingMs = 1100 }) {
     Object.assign(this, { send, problem, retryMs, waitMs, sendTimeoutMs, spacingMs });
     this.waiting = new Map();
     this.lastError = null;

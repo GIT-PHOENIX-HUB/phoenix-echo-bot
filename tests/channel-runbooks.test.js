@@ -148,6 +148,32 @@ test('the VPS template takes the Telegram token from either name, the documented
   }
 });
 
+test('a blank staff chat or origin setting clears the one in the config file', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'phoenix-blank-'));
+  const configPath = join(directory, 'config.json');
+  const keys = ['PHOENIX_CONFIG_PATH', 'PHOENIX_MINIAPP_NOTIFY_CHAT_ID', 'PHOENIX_MINIAPP_ALLOWED_ORIGIN'];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  process.env.PHOENIX_CONFIG_PATH = configPath;
+  const miniApp = async () => (await loadConfig({ projectRoot: ROOT })).config.channels.miniApp;
+  try {
+    await writeFile(configPath, JSON.stringify({
+      channels: { miniApp: { notifyChatId: '99', allowedOrigin: 'https://old.example' } }
+    }));
+    assert.equal((await miniApp()).notifyChatId, '99');
+    process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID = '';
+    process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN = '';
+    const cleared = await miniApp();
+    assert.equal(cleared.notifyChatId, '');
+    assert.equal(cleared.allowedOrigin, '');
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
+
 test('WhatsApp inbound policy takes text, media and explicit group allowlisting', () => {
   assert.deepEqual(normalizeWhatsAppGroupIds('group-a@g.us, group-b@g.us, group-a@g.us'), [
     'group-a@g.us',

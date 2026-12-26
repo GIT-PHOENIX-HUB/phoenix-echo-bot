@@ -109,6 +109,17 @@ describe('mini app through the running gateway', () => {
     assert.equal(runtime.state.requests.length, 0);
   });
 
+  test('a missing coverage choice is a named field like any other', async () => {
+    const { coverage, ...withoutCoverage } = fixtures.generator_lead;
+    assert.ok(coverage);
+    for (const body of [withoutCoverage, { ...withoutCoverage, coverage: 'typo' }]) {
+      const result = await submit({ ...body, submissionId: freshId(), phone: '555' });
+      assert.equal(result.status, 400);
+      assert.deepEqual(Object.keys(result.body.data.fields).sort(), ['coverage', 'phone']);
+    }
+    assert.equal((await submit({ type: 'unknown' })).status, 400);
+  });
+
   test('broken JSON gets a clean 400, not a stack trace', async () => {
     const result = await submit('{"type":');
     assert.equal(result.status, 400);

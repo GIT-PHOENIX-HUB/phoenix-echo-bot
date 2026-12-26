@@ -262,13 +262,14 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_MINIAPP_ENABLED) {
     config.channels.miniApp.enabled = process.env.PHOENIX_MINIAPP_ENABLED === 'true';
   }
-  if (process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN) {
+  if (process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN !== undefined) {
     config.channels.miniApp.allowedOrigin = process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN;
   }
   if (process.env.PHOENIX_TELEGRAM_API_BASE_URL) {
     config.channels.telegram.apiBaseUrl = process.env.PHOENIX_TELEGRAM_API_BASE_URL;
   }
-  if (process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID) {
+  // Blank counts for these two as well: it must clear what the config file says.
+  if (process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID !== undefined) {
     config.channels.miniApp.notifyChatId = process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID;
   }
   // Blank counts here: clearing the setting must take the access away.

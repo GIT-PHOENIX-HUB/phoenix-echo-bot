@@ -26,6 +26,21 @@ export function isCalendarDate(value) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+const COVERAGES = {
+  essential: 'essentials',
+  essentials: 'essentials',
+  managed: 'managed_whole_home',
+  managed_whole_home: 'managed_whole_home',
+  full: 'full_whole_home',
+  full_whole_home: 'full_whole_home'
+};
+
+/** The runtime's word for a coverage choice, or undefined when it is not one. */
+export function runtimeCoverage(value) {
+  const key = text(value).toLowerCase();
+  return Object.hasOwn(COVERAGES, key) ? COVERAGES[key] : undefined;
+}
+
 /** 'service', 'generator', 'maintenance' or '' for every spelling the intake accepts. */
 export function submissionKind(data) {
   const type = text(data?.type).toLowerCase().replaceAll('-', '_');
@@ -57,6 +72,7 @@ export function validateMiniAppSubmission(data) {
   }
 
   if (kind === 'generator') {
+    if (!runtimeCoverage(data.coverage)) fields.coverage = 'Please choose a coverage option.';
     const watts = Number(data.load_watts ?? data.totalLoadWatts);
     if (!Number.isFinite(watts) || watts <= 0 || watts > 1_000_000) {
       fields.totalLoadWatts = 'Please calculate your generator size first.';

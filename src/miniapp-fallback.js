@@ -1,6 +1,6 @@
 import { isEmergencyRequest, completeRequest } from './miniapp-notify.js';
 import { normalizeMiniAppSubmission } from './miniapp-routes.js';
-import { validateMiniAppSubmission } from './miniapp-validate.js';
+import { submissionKind, validateMiniAppSubmission } from './miniapp-validate.js';
 
 /**
  * Take a request that arrived as a Telegram message, from an app opened by a
@@ -17,15 +17,15 @@ export async function takeTelegramMiniAppFallback(ledger, message) {
     throw new Error('Mini App fallback data is not valid JSON');
   }
 
-  const normalized = normalizeMiniAppSubmission(raw);
   const chatId = String(message?.chatId || '').trim();
   if (!chatId) {
     throw new Error('Mini App fallback is missing its Telegram chat ID');
   }
 
   const emergency = isEmergencyRequest(raw);
-  const fields = validateMiniAppSubmission(raw);
-  if (Object.keys(fields).length > 0) return { fields, type: normalized.type, emergency };
+  const fields = submissionKind(raw) ? validateMiniAppSubmission(raw) : {};
+  if (Object.keys(fields).length > 0) return { fields, type: raw.type, emergency };
+  const normalized = normalizeMiniAppSubmission(raw);
 
   const customerId = String(message?.userId || chatId);
   // Telegram can deliver one message twice, so its ID stands in when the app sent none.

@@ -11,7 +11,7 @@ import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
 import { DuplicateMismatchError, IntakeLedger } from './intake-ledger.js';
 import { completeRequest } from './miniapp-notify.js';
 import { OFFICE_PHONE } from './office.js';
-import { MAINTENANCE_SERVICE_KEYS, validateMiniAppSubmission } from './miniapp-validate.js';
+import { MAINTENANCE_SERVICE_KEYS, validateMiniAppSubmission, runtimeCoverage, submissionKind } from './miniapp-validate.js';
 
 const logger = getDefaultLogger();
 
@@ -20,18 +20,8 @@ function normalizedType(value) {
 }
 
 function generatorCoverage(value) {
-  const key = String(value || '').trim().toLowerCase();
-  const coverage = {
-    essential: 'essentials',
-    essentials: 'essentials',
-    managed: 'managed_whole_home',
-    managed_whole_home: 'managed_whole_home',
-    full: 'full_whole_home',
-    full_whole_home: 'full_whole_home'
-  }[key];
-  if (!coverage) {
-    throw new Error(`Unsupported generator coverage: ${key || '(missing)'}`);
-  }
+  const coverage = runtimeCoverage(value);
+  if (!coverage) throw new Error(`Unsupported generator coverage: ${String(value || '(missing)')}`);
   return coverage;
 }
 
@@ -388,15 +378,16 @@ export function registerMiniAppRoutes(app, deps = {}) {
     const { requestId } = req;
     logger.info('MiniApp submission received', { type: data?.type, requestId });
 
+    // Fields first, so every problem is named at once. An unknown type has no fields to name.
+    const fields = submissionKind(data) ? validateMiniAppSubmission(data) : {};
+    if (Object.keys(fields).length > 0) {
+      return refuse(req, res, 400, 'Some details need fixing', { fields });
+    }
     let normalized;
     try {
       normalized = normalizeMiniAppSubmission(data);
     } catch (error) {
       return refuse(req, res, 400, error.message);
-    }
-    const fields = validateMiniAppSubmission(data);
-    if (Object.keys(fields).length > 0) {
-      return refuse(req, res, 400, 'Some details need fixing', { fields });
     }
     const submissionId = data.submissionId;
     if (submissionId !== undefined && !SUBMISSION_ID.test(String(submissionId))) {

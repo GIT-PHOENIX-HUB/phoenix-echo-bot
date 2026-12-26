@@ -7,7 +7,7 @@ import { looksLikeEmergency } from '../src/emergency.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
 import { withoutPhone } from '../src/session.js';
 import { StaffAlerts } from '../src/staff-alerts.js';
-import { describeTelegramMedia } from '../src/adapters/telegram-adapter.js';
+import { buildTelegramPollingOptions, describeTelegramMedia } from '../src/adapters/telegram-adapter.js';
 
 const DANGER = [
   'my panel is smoking, help', 'I see smoke', 'the outlet caught fire', 'sparks from the breaker', 'I got shocked by the dryer',
@@ -23,6 +23,12 @@ const SAFE = [
 test('danger words are caught and everyday words are not', () => {
   for (const text of DANGER) assert.equal(looksLikeEmergency(text), true, text);
   for (const text of SAFE) assert.equal(looksLikeEmergency(text), false, String(text));
+});
+
+test('a staff alert is never retried while Telegram may still be sending it', () => {
+  // One alert can be two calls: the note, then a copy of the customer's file.
+  const longest = 2 * buildTelegramPollingOptions().request.timeout;
+  assert.ok(new StaffAlerts({ send: async () => {} }).sendTimeoutMs > longest);
 });
 
 function desk({ up = true, limit } = {}) {
