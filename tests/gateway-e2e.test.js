@@ -323,6 +323,15 @@ describe('Telegram through the running gateway', () => {
     model.state.mode = 'ok';
   });
 
+  test('channel status keeps its channel list under "channels"', async () => {
+    const response = await fetch(`${gateway.url}/api/channels/status`, {
+      headers: { 'X-Phoenix-Token': TEST_GATEWAY_TOKEN }
+    });
+    const status = await response.json();
+    assert.deepEqual(status.channels, { telegram: { registered: true, ready: true } });
+    assert.ok(Array.isArray(status.cronJobs));
+  });
+
   test('a customer message gets one answer from an assistant with no tools', async () => {
     telegram.deliver(7, { text: 'Do you install EV chargers?' });
     const sent = await telegram.waitForSent(1);

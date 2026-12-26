@@ -127,6 +127,27 @@ test('a blank operator setting removes operators, and a broken runtime block doe
   }
 });
 
+test('the VPS template takes the Telegram token from either name, the documented one first', async () => {
+  const keys = ['PHOENIX_CONFIG_PATH', 'PHOENIX_TELEGRAM_BOT_TOKEN', 'TELEGRAM_BOT_TOKEN'];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  process.env.PHOENIX_CONFIG_PATH = join(ROOT, 'config-vps.json');
+  const token = async () => (await loadConfig({ projectRoot: ROOT })).config.channels.telegram.botToken;
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = 'older-name';
+    assert.equal(await token(), 'older-name');
+    process.env.PHOENIX_TELEGRAM_BOT_TOKEN = 'documented-name';
+    assert.equal(await token(), 'documented-name');
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    assert.equal(await token(), 'documented-name');
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
+
 test('WhatsApp inbound policy requires text and explicit group allowlisting', () => {
   assert.deepEqual(normalizeWhatsAppGroupIds('group-a@g.us, group-b@g.us, group-a@g.us'), [
     'group-a@g.us',

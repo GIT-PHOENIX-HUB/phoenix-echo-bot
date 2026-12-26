@@ -474,7 +474,7 @@ app.get('/api/cron/jobs', async (req, res) => {
 // Channel status API
 app.get('/api/channels/status', (req, res) => {
   try {
-    const routerStatus = messageRouter.getStatus();
+    const routerStatus = { channels: messageRouter.getStatus() };
     const jobs = cronScheduler.listJobs();
     res.json({ ...routerStatus, cronJobs: jobs, requestId: req.requestId });
   } catch (error) {
@@ -610,7 +610,7 @@ async function getDashboardOverview(limit = 10) {
     getBrainBlueprint(WORKSPACE).catch(() => null)
   ]);
 
-  const routerStatus = messageRouter.getStatus();
+  const routerStatus = { channels: messageRouter.getStatus() };
   const channels = { ...routerStatus, cronJobs: cronScheduler.listJobs() };
   const uptimeSec = process.uptime();
   const model = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929';
