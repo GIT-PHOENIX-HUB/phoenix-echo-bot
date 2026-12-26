@@ -97,8 +97,16 @@ export class TelegramAdapter {
       data: msg.web_app_data.data,
       chatId: String(msg.chat.id),
       userId: String(msg.from?.id || ''),
+      messageId: String(msg.message_id || ''),
       fromName: msg.from?.first_name || 'Unknown'
     });
+    if (result?.fields) {
+      await this.bot.sendMessage(msg.chat.id, [
+        'Your request was not sent. Please open the app again and fix this:',
+        ...Object.values(result.fields).map((problem) => `• ${problem}`)
+      ].join('\n'));
+      return;
+    }
     logger.info('Telegram Mini App fallback persisted', {
       chatId: msg.chat.id,
       type: result?.type || 'unknown',
@@ -106,7 +114,7 @@ export class TelegramAdapter {
     });
     await this.bot.sendMessage(
       msg.chat.id,
-      'We received your request for follow-up. Phoenix Electric will contact you shortly.'
+      'We received your request and saved it for our office to follow up. It is not booked until we confirm with you. If it is urgent, call (720) 955-0284.'
     );
   }
 

@@ -33,6 +33,7 @@ import { TelegramAdapter } from './adapters/telegram-adapter.js';
 import { createWhatsAppChannel } from './channels/whatsapp.js';
 import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { persistTelegramMiniAppFallback } from './miniapp-fallback.js';
+import { IntakeLedger } from './intake-ledger.js';
 import { formatIntakeNotification } from './miniapp-notify.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
 import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
@@ -197,6 +198,8 @@ try {
 
 // Initialize components
 const sessionManager = new SessionManager(WORKSPACE);
+// One record for both ways a mini app request can arrive.
+const intakeLedger = new IntakeLedger({ persistence: sessionManager });
 const app = express();
 app.set('trust proxy', 'loopback');
 const server = createServer(app);
@@ -281,8 +284,8 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
     }, createTelegramMessageHandler(handleMessage, telegramConfig), {
       webAppDataHandler: miniAppConfig.enabled
         ? async (message) => {
-            const saved = await persistTelegramMiniAppFallback(sessionManager, message);
-            await notifyStaff(JSON.parse(message.data), {});
+            const saved = await persistTelegramMiniAppFallback(sessionManager, message, intakeLedger);
+            if (!saved.fields && !saved.duplicate) await notifyStaff(JSON.parse(message.data), {});
             return saved;
           }
         : null
@@ -445,6 +448,7 @@ if (miniAppConfig.enabled) {
     handleMessage,
     pluginManager: null,
     persistence: sessionManager,
+    ledger: intakeLedger,
     runtime: () => config.runtime,
     notify: notifyStaff,
     miniApp: () => config.channels?.miniApp || miniAppConfig

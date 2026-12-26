@@ -192,6 +192,9 @@ describe('mini app through the running gateway', () => {
     for (const headers of [
       {},
       { 'X-Telegram-Init-Data': 'hash=abc&user=1' },
+      { 'X-Phoenix-Token': TEST_GATEWAY_TOKEN },
+      { 'X-Phoenix-Token': TEST_GATEWAY_TOKEN, 'X-Telegram-Init-Data': 'hash=abc&user=1' },
+      { 'X-Telegram-Init-Data': signInitData({ user: {} }) },
       { 'X-Telegram-Init-Data': signInitData({ botToken: '1:wrong' }) },
       { 'X-Telegram-Init-Data': signInitData({ authDate: Math.floor(Date.now() / 1000) - 7200 }) }
     ]) {
@@ -366,5 +369,34 @@ describe('Telegram through the running gateway', () => {
       join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-9.jsonl'), 'utf8'
     );
     assert.match(saved, /Panel hums at night/);
+    // It is only saved: without signed data the runtime would refuse it.
+    const reply = sent.find((message) => message.chat_id === '9').text;
+    assert.match(reply, /saved/i);
+    assert.match(reply, /not booked/i);
+  });
+
+  test('the same keyboard-button request delivered twice is saved and noted once', async () => {
+    const data = JSON.stringify({ ...fixtures.maintenance_request, submissionId: 'keyboard-repeat-1' });
+    telegram.deliver(10, { web_app_data: { button_text: 'Open', data } });
+    await telegram.waitForSent(2);
+    telegram.deliver(10, { web_app_data: { button_text: 'Open', data } });
+    const sent = await telegram.waitForSent(3);
+    assert.deepEqual(sent.map((message) => message.chat_id).sort(), ['10', '10', '99']);
+    const saved = await readFile(
+      join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-10.jsonl'), 'utf8'
+    );
+    assert.equal(saved.trim().split('\n').length, 1);
+  });
+
+  test('a bad keyboard-button request is not saved and says what to fix', async () => {
+    telegram.deliver(11, {
+      web_app_data: { button_text: 'Open', data: JSON.stringify({ ...fixtures.service_request, phone: '555' }) }
+    });
+    const sent = await telegram.waitForSent(1);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /not sent.*10-digit phone number/is);
+    await assert.rejects(readFile(
+      join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-11.jsonl'), 'utf8'
+    ), { code: 'ENOENT' });
   });
 });

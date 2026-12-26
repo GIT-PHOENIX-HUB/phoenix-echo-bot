@@ -502,7 +502,7 @@ test('Telegram sendData fallback is normalized and appended durably', async () =
       type: 'maintenance_request',
       serviceCode: 'GEN_BATT',
       name: 'Customer',
-      phone: '555',
+      phone: '(720) 555-0123',
       generatorModel: 'Guardian'
     }),
     chatId: '123',

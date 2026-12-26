@@ -99,8 +99,8 @@ export function telegramUserFrom(initData) {
 }
 
 /**
- * Sign-in for every /api route: Teams signs its own webhook, customers carry a
- * Telegram signature, everything else needs the gateway token.
+ * Sign-in for every /api route: Teams signs its own webhook, customer routes need
+ * a signed Telegram user and nothing else will do, the rest need the gateway token.
  */
 export function createApiAuthMiddleware({
   teamsRouteEnabled,
@@ -113,10 +113,10 @@ export function createApiAuthMiddleware({
   return (req, res, next) => {
     const customerRoute = miniAppEnabled && isCustomerRoute(req.path);
     const initData = req.get('X-Telegram-Init-Data') || '';
-    const miniAppAuthenticated = customerRoute
-      && req.method === 'POST'
-      && validateTelegramInitData(initData, botToken);
-    if (miniAppAuthenticated) req.telegramUser = telegramUserFrom(initData);
+    if (customerRoute && req.method === 'POST' && validateTelegramInitData(initData, botToken)) {
+      req.telegramUser = telegramUserFrom(initData);
+    }
+    const miniAppAuthenticated = Boolean(req.telegramUser);
 
     if (hasIndependentAuthentication(req.method, req.path, {
       teamsRouteEnabled,
@@ -125,7 +125,7 @@ export function createApiAuthMiddleware({
     })) {
       return next();
     }
-    if (isGatewayTokenRequired() ? hasValidGatewayToken(req) : !customerRoute) {
+    if (!customerRoute && (!isGatewayTokenRequired() || hasValidGatewayToken(req))) {
       return next();
     }
 

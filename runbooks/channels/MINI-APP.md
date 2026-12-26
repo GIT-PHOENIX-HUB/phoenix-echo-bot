@@ -16,7 +16,8 @@ The integration layer between the Telegram Mini App (`phoenix-electric-miniapp`)
     a request it accepted after the timeout can be stored twice.
 - `POST /api/miniapp/chat` answers a question. The assistant has no tools and does not see the workspace
   notes. Each Telegram user has their own conversations. Failures return 502, never internal wording.
-- Both need a real Telegram signature less than an hour old. The gateway token is never in the browser.
+- Both need a real Telegram signature less than an hour old. The gateway token does not open
+  these two routes, and is never in the browser.
 - `products`, `nec`, `quotes` and `job-status` are empty stubs behind the gateway token.
 
 `src/channels/mini-app.js` is not used.

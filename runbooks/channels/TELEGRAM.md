@@ -30,7 +30,9 @@ commands on the host. List private chats only: listing a group gives those tools
 
 ## Verify
 - Send the bot a DM → agent replies on the Telegram channel.
-- Launch the Mini App → submit a service request → bot log shows `MiniApp submission received` then the runtime forward. On a 502 the app says so and offers a retry. A launch from a keyboard button set up elsewhere uses `tg.sendData`; the adapter confirms only after saving it to the fallback session.
+- Launch the Mini App → submit a service request → bot log shows `MiniApp submission received` then the runtime forward. On a 502 the app says so and offers a retry. A launch from a keyboard button set up elsewhere uses `tg.sendData`; the adapter checks it, saves it once to
+  `.phoenix-sessions/miniapp-fallback-<chat>.jsonl` and tells the customer it is saved, not booked. It does **not** reach
+  the runtime, because that launch has no signed data. Staff must act on the note or read that file.
 - `curl -s localhost:18790/health` (bot up) and `curl -s localhost:9120/healthz` (runtime up).
 ## Disable / rollback
 Set `channels.telegram.enabled` to `false` and restart to stop polling. Mini App HTTP routes have their own

@@ -1,6 +1,20 @@
+import { IntakeLedger } from './intake-ledger.js';
+import { detailsNotInRuntime } from './miniapp-notify.js';
 import { normalizeMiniAppSubmission } from './miniapp-routes.js';
+import { validateMiniAppSubmission } from './miniapp-validate.js';
 
-export async function persistTelegramMiniAppFallback(persistence, message) {
+/**
+ * Save a request that arrived as a Telegram message, from an app opened by a
+ * keyboard button. Such an app has no signed data, which runtime intake requires,
+ * so this is saved for staff to follow up and never claimed to be more.
+ *
+ * Returns { fields } when the details need fixing, and nothing is saved.
+ */
+export async function persistTelegramMiniAppFallback(
+  persistence,
+  message,
+  ledger = new IntakeLedger()
+) {
   if (!persistence || typeof persistence.append !== 'function') {
     throw new Error('Mini App fallback persistence is unavailable');
   }
@@ -18,6 +32,22 @@ export async function persistTelegramMiniAppFallback(persistence, message) {
     throw new Error('Mini App fallback is missing its Telegram chat ID');
   }
 
+  const fields = validateMiniAppSubmission(raw);
+  if (Object.keys(fields).length > 0) return { fields, type: normalized.type };
+
+  const customerId = String(message?.userId || chatId);
+  // Telegram can deliver one message twice, so its ID stands in when the app sent none.
+  const submissionId = String(raw.submissionId || `telegram-${message?.messageId || Date.now()}`);
+  const details = detailsNotInRuntime(raw);
+  const { result, duplicate } = await ledger.once({
+    key: ledger.key(customerId, submissionId),
+    content: [normalized, details],
+    details
+  }, () => save(persistence, { normalized, chatId, message }));
+  return { ...result, duplicate };
+}
+
+async function save(persistence, { normalized, chatId, message }) {
   const receivedAt = new Date().toISOString();
   const sessionId = `miniapp-fallback-${chatId}`;
   await persistence.append(sessionId, {

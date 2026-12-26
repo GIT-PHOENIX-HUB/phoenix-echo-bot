@@ -327,7 +327,7 @@ export function registerMiniAppRoutes(app, deps = {}) {
     notify = null,
     fetchImpl = fetch
   } = deps;
-  const ledger = new IntakeLedger({ persistence });
+  const ledger = deps.ledger || new IntakeLedger({ persistence });
   const refuse = (req, res, status, error, data = null) => res.status(status).json(envelope({
     success: false,
     data,

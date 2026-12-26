@@ -331,9 +331,6 @@ export async function loadConfig(options = {}) {
   if (!isObject(config.channels.telegram)) {
     config.channels.telegram = { ...DEFAULT_CONFIG.channels.telegram };
   }
-  if (!isObject(config.channels.miniApp)) {
-    config.channels.miniApp = { ...DEFAULT_CONFIG.channels.miniApp };
-  }
   if (!isObject(config.channels.teams)) {
     config.channels.teams = { ...DEFAULT_CONFIG.channels.teams };
   }
@@ -363,7 +360,6 @@ export async function loadConfig(options = {}) {
     Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
       ? Math.max(100, Math.floor(pollIntervalMs))
       : DEFAULT_CONFIG.channels.telegram.pollIntervalMs;
-  config.channels.miniApp.enabled = config.channels.miniApp.enabled !== false;
   config.channels.teams.enabled = config.channels.teams.enabled === true;
   config.channels.teams.appId = resolveEnvRef(config.channels.teams.appId || '');
   config.channels.teams.appPassword = resolveEnvRef(config.channels.teams.appPassword || '');

@@ -77,6 +77,26 @@ test('config keeps Mini App rollback explicit and honors the documented WhatsApp
   }
 });
 
+test('only a real true in the config file switches the Mini App on', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'phoenix-miniapp-flag-'));
+  const configPath = join(directory, 'config.json');
+  const previous = [process.env.PHOENIX_CONFIG_PATH, process.env.PHOENIX_MINIAPP_ENABLED];
+  delete process.env.PHOENIX_MINIAPP_ENABLED;
+  process.env.PHOENIX_CONFIG_PATH = configPath;
+  try {
+    for (const [value, expected] of [[true, true], [false, false], ['false', false], ['off', false], [null, false], [0, false]]) {
+      await writeFile(configPath, JSON.stringify({ channels: { miniApp: { enabled: value } } }));
+      const { config } = await loadConfig({ projectRoot: ROOT });
+      assert.equal(config.channels.miniApp.enabled, expected, JSON.stringify(value));
+    }
+  } finally {
+    for (const [index, key] of ['PHOENIX_CONFIG_PATH', 'PHOENIX_MINIAPP_ENABLED'].entries()) {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    }
+  }
+});
+
 test('WhatsApp inbound policy requires text and explicit group allowlisting', () => {
   assert.deepEqual(normalizeWhatsAppGroupIds('group-a@g.us, group-b@g.us, group-a@g.us'), [
     'group-a@g.us',
