@@ -149,7 +149,7 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
     // An operator's caption still goes to the assistant.
     if (message.mediaKind && !(audience === 'operator' && message.body)) {
       const answer = mediaHandler
-        ? await mediaHandler(forStaff)
+        ? await mediaHandler({ ...forStaff, onOutcome: ({ ok, safe }) => { if (track) track.passed = Boolean(ok || safe); } })
         : `${DANGER_LINE}\n\nWe could not get your ${customerWord(message.mediaKind)} to our staff. Please call us at ${OFFICE_PHONE}.`;
       if (answer && message.reply) await message.reply(answer);
       return answer;
@@ -197,23 +197,26 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
 
   return async (message) => {
     const isStaff = isOperatorPerson([message.chatId, message.from, `${message.from}@c.us`], config);
-    // Photos and the like go to staff at once and never to the assistant.
-    if (!openMessages || isStaff || message.mediaKind) return handle(message, null);
+    if (!openMessages || isStaff) return handle(message, null);
     const written = {
-      channel: 'WhatsApp', chatId: message.chatId, person: whatsAppPerson(message), messageId: message.id, name: message.fromName, phone: message.from, text: message.body
+      channel: 'WhatsApp', chatId: message.chatId, person: whatsAppPerson(message), messageId: message.id, name: message.fromName, phone: message.from, text: message.body,
+      // Photos and the like go to staff at once and never to the assistant. After a crash they go as what they are.
+      ...(message.mediaKind && { what: message.mediaKind, location: message.location, whatsappType: message.unknownType })
     };
     const track = openMessages.begin(written);
     try {
       const earlier = await track.earlier;
       if (earlier === 'finished') return null;
       let answer;
-      if (earlier) {
+      // Not for a photo: staff get it once however often it comes, so it can be answered now.
+      if (earlier && !message.mediaKind) {
         answer = cutShortReply(message.body);
         await message.reply?.(answer);
       } else {
         answer = await handle(message, track);
       }
-      await track.finish();
+      // A photo that is neither saved nor delivered stays open, and staff get it at the next start.
+      if (!message.mediaKind || track.passed) await track.finish();
       return answer;
     } catch (error) {
       if (error.answered) await track.failed(error);

@@ -97,6 +97,8 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
       // Say so once, so staff know to look in the chat for the rest.
       if (last && message.what === PAST_LIMIT) request.lastCopied = true;
       if (over) request.summaryOnly = true;
+      // The bot stopped before the customer had a reply.
+      if (message.interrupted) request.interrupted = true;
       const take = (as) => ledger.take({
         key: as, content, request, source: channel, receivedAt: message.receivedAt, person: message.person, origin
       });
@@ -124,6 +126,7 @@ export function mediaReply({ ok, reference }, { what: kind, text }) {
 
 /**
  * One reply per album, not one per picture, unless a later picture fails.
+ * `message.onOutcome` hears what passToStaff said, before the reply.
  */
 export function createMediaHandler({ passToStaff, isOperator, staffChatId = () => '' }) {
   const albums = new Map();
@@ -131,6 +134,7 @@ export function createMediaHandler({ passToStaff, isOperator, staffChatId = () =
     if (isOperator(message.chatId)) return `I could not read that ${customerWord(message.what)}. Please type it instead.`;
     if (String(message.chatId) === staffChatId()) return null; // staff talking among themselves
     const outcome = await passToStaff(message);
+    message.onOutcome?.(outcome);
     if (message.albumId) {
       const album = `${message.chatId} ${message.albumId}`;
       const already = albums.get(album);

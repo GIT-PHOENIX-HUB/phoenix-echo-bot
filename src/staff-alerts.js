@@ -24,6 +24,7 @@ const DANGER_TIMEOUT_MS = 10_000;
 const DANGER_RETRY_MS = [500, 1000, 2000, 3000, ...Array(24).fill(5000), 30_000];
 const ALERTS_PER_MINUTE = 12;
 const SAME_NOTE_MS = 1000;
+const COUNT_WAIT_MS = 1000; // a disk that hangs may cost the count, never the note
 const NOTE_SIZE = 3500; // Telegram takes 4096 characters
 // How many of a minute's messages "please look" notes always leave for ordinary ones, and the other way round.
 const mostOfOneKind = (limit) => Math.max(1, limit - Math.max(1, Math.floor(limit / 4)));
@@ -41,13 +42,13 @@ function inTurn(entries) {
     .map(({ entry }) => entry);
 }
 
-/** The Telegram messages these took, or may have taken: { at, look }. Alerts that shared a note took one for it. */
+/** The Telegram messages these took, or may have taken: { at, look, ids }. Alerts that shared a note took one for it. */
 function messagesOf(alerts) {
   const noteAt = new Map();
-  return alerts.flatMap(({ at, alert: { group, look, cost = 1 } }) => {
+  return alerts.flatMap(({ at, alert: { id, group, look, cost = 1 } }) => {
     const shared = group && Math.abs(at - noteAt.get(group)) < SAME_NOTE_MS;
     if (group) noteAt.set(group, at);
-    return Array(shared ? cost - 1 : cost).fill({ at, look });
+    return Array(shared ? cost - 1 : cost).fill({ at, look, ids: [id] });
   });
 }
 
@@ -57,15 +58,16 @@ export class StaffAlerts {
    * @param {(alert: object, others: object[]) => Promise<void>} options.send sends one note. `others` go in the same note.
    * @param {() => (string|null)} options.problem why alerts cannot work right now, or null
    * @param {() => (string|null)} options.chatProblem what looks wrong with the staff chat. Only reported: an alert is always tried
+   * @param {object} [options.sentStore] keeps what was sent in the last minute over a crash, see SentStore in intake-store.js
    * @param {() => number} options.perMinute Telegram messages a minute for alerts that are not about danger
    */
   constructor({
     send, problem = () => null, chatProblem = () => null, perMinute = () => ALERTS_PER_MINUTE, retryMs = RETRY_MS, dangerRetryMs = DANGER_RETRY_MS,
-    waitMs = 4000, sendTimeoutMs = SEND_TIMEOUT_MS, dangerTimeoutMs = DANGER_TIMEOUT_MS, minuteMs = 60_000
+    sentStore = null, waitMs = 4000, sendTimeoutMs = SEND_TIMEOUT_MS, dangerTimeoutMs = DANGER_TIMEOUT_MS, minuteMs = 60_000
   }) {
-    Object.assign(this, { send, problem, chatProblem, perMinute, retryMs, dangerRetryMs, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
+    Object.assign(this, { send, problem, chatProblem, perMinute, retryMs, dangerRetryMs, sentStore, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
     this.waiting = new Map();
-    this.sentAt = []; // each Telegram message of the last minute: { at, look }
+    this.sentAt = []; // each Telegram message of the last minute: { at, look, ids }, with the alerts in it
     this.turns = new Map(); // turn or group -> when its last notes were started
     this.pausedUntil = 0; // Telegram said to slow down. Danger does not wait for this.
     this.timer = null;
@@ -92,21 +94,44 @@ export class StaffAlerts {
   /**
    * Queue what an earlier run could not deliver.
    * Telegram still counts what that run sent in its last minute, so this one does too. Otherwise the ordinary
-   * notes found first would fill the group, and danger would wait. After a crash nobody knows which of
-   * `alerts` went out, so when the earlier run was busy until just now they all count as sent.
+   * notes found first would fill the group, and danger would wait. `sentStore` holds what that run sent or was sending.
+   * Without it nobody knows which of `alerts` went out, so when the earlier run was busy until just now they all
+   * count as sent. That is written down at once: the next start counts them from now, not anew, so a bot that keeps dying still sends.
    * @param {object[]} alerts
    * @param {object} [earlier]
    * @param {Array<{alert: object, at: number}>} [earlier.sent] what staff got lately
    * @param {number} [earlier.lastAt] when the earlier run last wrote anything down
    */
-  restore(alerts, { sent = [], lastAt = 0 } = {}) {
+  async restore(alerts, { sent = [], lastAt = 0 } = {}) {
+    const stored = await this.sentStore?.load();
     const now = Date.now();
     const lately = sent.map(({ alert, at }) => ({ alert, at: Math.min(at, now) })).filter(({ at }) => now - at < this.minuteMs);
-    const maybe = now - lastAt < 2 * this.minuteMs ? alerts.map((alert) => ({ alert, at: now })) : [];
-    this.sentAt = [...this.sentAt, ...messagesOf(lately), ...messagesOf(maybe)].sort((a, b) => a.at - b.at);
+    const counted = (stored || []).map((one) => ({ ...one, at: Math.min(one.at, now) })).filter(({ at }) => now - at < this.minuteMs);
+    const known = new Set(counted.flatMap(({ ids = [] }) => ids));
+    const guess = !stored && now - lastAt < 2 * this.minuteMs;
+    // What may be danger does not wait for the count to be written, so the last of it may be missing there. It went out as soon as it came.
+    const maybe = guess
+      ? alerts.map((alert) => ({ alert, at: now }))
+      : alerts.filter(({ danger, look, since }) => (danger || look) && now - Date.parse(since) < this.minuteMs).map((alert) => ({ alert, at: Math.min(Date.parse(alert.since), now) }));
+    const uncounted = [...lately, ...maybe].filter(({ alert }) => !known.has(alert.id));
+    this.sentAt = [...this.sentAt, ...counted, ...messagesOf(uncounted)].sort((a, b) => a.at - b.at);
+    void this.saveCount();
     for (const { alert, at } of lately) if (alert.danger) this.takeTurn(alert, at);
-    for (const alert of alerts) this.enqueue(alert);
+    // One that was on its way when the bot died goes last. If it is the reason, or the bot dies again and again, the others still get out.
+    const tried = new Set((stored || []).flatMap(({ ids = [] }) => ids));
+    const last = (alert) => (tried.has(alert.id) ? 1 : 0);
+    for (const alert of [...alerts].sort((a, b) => last(a) - last(b))) this.enqueue(alert);
     this.pump();
+  }
+
+  /** Write down what counts for this minute. Tries that never reached Telegram do not. */
+  async saveCount() {
+    if (!this.sentStore) return;
+    let timer;
+    const tooLong = new Promise((resolve) => { timer = setTimeout(resolve, COUNT_WAIT_MS); });
+    const list = this.sentAt.filter(({ blocked }) => !blocked).map(({ at, look, ids }) => ({ at, look, ids }));
+    await Promise.race([this.sentStore.save(list), tooLong]);
+    clearTimeout(timer);
   }
 
   /** What was in the way may be gone, so nothing waits for its next try. */
@@ -237,12 +262,15 @@ export class StaffAlerts {
     // One note for the batch, and one more Telegram message for every file in it.
     const cost = (alert.cost || 1) + batch.slice(1).reduce((sum, entry) => sum + Math.max(0, (entry.alert.cost || 1) - 1), 0);
     const problem = this.problem();
-    for (let part = 0; part < cost; part += 1) this.sentAt.push({ at: now, look: alert.look, blocked: Boolean(problem) });
+    for (let part = 0; part < cost; part += 1) this.sentAt.push({ at: now, look: alert.look, blocked: Boolean(problem), ids: batch.map((entry) => entry.alert.id) });
     const taken = this.takeTurn(alert, now);
     let timer;
     let late = false;
     try {
       if (problem) throw new Error(problem);
+      const counted = this.saveCount();
+      // What is or may be danger waits for nothing.
+      if (this.sentStore && !alert.danger && !alert.look) await counted;
       // If a slow send succeeds after the timeout it still counts, so it is not repeated.
       const sent = Promise.resolve(this.send(alert, batch.slice(1).map((entry) => entry.alert)))
         .then(() => Promise.all(batch.map((entry) => this.complete(entry))));

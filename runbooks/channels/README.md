@@ -99,16 +99,24 @@ the same person there is counted separately; only the ceiling for everyone spans
   number above when that is more), then one every 15 seconds, so another person's alert
   does not wait. All ways count together (words, app form, photo), by the account and never by what is typed. A file counts as a second
   alert. The words of one person's messages are gathered into those notes. Forms and photos each keep their own. Nothing is dropped.
-- After a restart the bot counts what staff got in the last minute. After a crash it also counts what may have gone out. So after a crash
-  in a busy minute the ordinary notes wait up to a minute, and danger does not. After any other start nothing waits.
+- The bot writes down when it sends each staff note (`<workspace>/.phoenix-intake/staff-sent.json`, times and codes only). After any
+  start, a stop or a crash, it counts what went to the staff chat in the last minute, tries that failed too. So ordinary notes wait up to
+  a minute when that minute was busy, and danger does not. When nothing went out in the last minute, nothing waits.
+- If that file is missing or cannot be read, and the bot was running in the last two minutes, every waiting note counts as just sent, once.
+- While the bot keeps dying, the ordinary notes still go out, at most 12 Telegram messages a minute over all its starts together. A note that
+  was on its way at the moment of a crash can come twice.
 
 ## When the bot stops or crashes
-- Each customer message is written to `<workspace>/.phoenix-intake/open-messages.jsonl` before the AI is asked, and crossed off
-  once the customer has an answer. It holds customer information, like `requests.jsonl` beside it.
+- Each customer message, a photo, a contact, a file or an app form too, is written to `<workspace>/.phoenix-intake/open-messages.jsonl` before
+  Telegram hears that the bot has it and before the AI is asked, and crossed off once the customer has an answer. It holds customer information, like `requests.jsonl` beside it.
 - A normal stop takes no new Telegram messages and waits up to 5 seconds for answers under way. Whoever has none by then gets the
   911 line and the office number, and staff get the message. Give the bot 15 seconds to stop before it is killed.
 - At the next start staff get every message that was cut short, once: "The customer may have had no answer". A message staff
   already had a note about is not sent again. The AI is not asked about old messages.
+- A photo, a contact, a file or an app form goes to staff as what it is, with that same line. The line is not in a note that went out before the crash.
+- A plain menu command is not written down: Telegram keeps it until the menu was sent. Of what staff and operators write to the bot
+  only the number is written down, before it runs, so it never runs twice. After a crash the bot says so when Telegram brings it again.
+  If it got no answer, check what was done and send it as a new message.
 - When neither the answer nor the "Sorry" can be sent to a customer, staff get the message at once, without a restart.
 - Nothing is sent while the bot is off. Staff hear of a crash when it starts again.
 

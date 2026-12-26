@@ -22,7 +22,7 @@ const REMEMBER_MS = 48 * 60 * 60 * 1000;
 const SAVE_WAIT_MS = 3000;
 const READ_WAIT_MS = 1000; // the danger warning waits for this
 
-const within = (ms, work, otherwise) => {
+export const within = (ms, work, otherwise) => {
   let timer;
   const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, otherwise); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
@@ -93,7 +93,9 @@ export class OpenMessages {
       const missed = left.filter(({ key, message }) => message && !this.ledger.earlierOrigins?.has(key));
       if (missed.length > 0) logger.warn('Customer messages were cut short when the bot stopped. Staff get them now', { count: missed.length });
       const safe = await Promise.all(missed.map(async ({ message, ts }) => {
-        const { safe } = await this.handOver({ ...message, what: UNFINISHED, receivedAt: ts });
+        // One with its own kind of note, such as a photo, goes as that kind, with a word that the bot stopped.
+        const how = message.what ? { interrupted: true } : { what: UNFINISHED };
+        const { safe } = await this.handOver({ ...message, ...how, receivedAt: ts });
         return safe;
       }));
       for (const entry of left) {
@@ -120,18 +122,20 @@ export class OpenMessages {
    * Write one message down. Returns at once:
    * - `earlier`: resolves 'finished' or 'open' when an earlier run had this same message, or undefined
    * - `saved`: resolves true once it is on the disk. The assistant is asked after this.
+   * - `written`: the same without a limit on the wait, for who must not be told otherwise
    * - `finish()`: the customer has an answer
    * - `failed(error)`: the customer was told there is no answer. Finished as well, once the staff note about it is saved
    * - `close()`: nothing more happens with it now. Without `finish` it is still open.
    */
   begin(message) {
-    const { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId, media } = message;
+    // `what` is set for a message that is not words, and `form` for an app form: { data, userId }.
+    const { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId, media, what, contact, location, whatsappType, form } = message;
     const key = this.keyOf(message);
     this.underWay.set(key, (this.underWay.get(key) || 0) + 1);
     const earlier = within(READ_WAIT_MS, this.read()).then(() => this.before.get(key));
     const line = {
       event: 'open', key, ts: new Date(this.now()).toISOString(),
-      message: { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId: fileId || undefined, media }
+      message: { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId: fileId || undefined, media, what, contact: contact || undefined, location: location || undefined, whatsappType, form }
     };
     const written = earlier.then((state) => (state ? true : this.append(line)));
     let closed = false;
@@ -149,6 +153,7 @@ export class OpenMessages {
     return {
       earlier,
       saved: within(SAVE_WAIT_MS, written, false),
+      written,
       finish,
       failed: async (error) => { if ((await error?.noted)?.safe) await finish(); },
       close: () => {
@@ -160,6 +165,19 @@ export class OpenMessages {
         if (this.underWay.size === 0) this.quiet.splice(0).forEach((done) => done());
       }
     };
+  }
+
+  /**
+   * For something that must never be done twice, such as what an operator asks for. Written down as finished before it is
+   * done, without its words. Resolves 'new' when it may be done now, 'before' when it was written down already, and
+   * 'unsaved' when nobody could tell later that it was done.
+   */
+  async once(message) {
+    const key = this.keyOf(message);
+    if (!await within(SAVE_WAIT_MS, this.read().then(() => true), false)) return 'unsaved';
+    if (this.entries.has(key)) return 'before';
+    const saved = await within(SAVE_WAIT_MS, this.append({ event: 'finished', key, ts: new Date(this.now()).toISOString() }), false);
+    return saved ? 'new' : 'unsaved';
   }
 
   /** Resolves true once no message is under way, or false after `ms`. */

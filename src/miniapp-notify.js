@@ -148,7 +148,6 @@ function requestLines(data) {
     return lines;
   }
   const lines = [`${clean(data.channel, 40)} MESSAGE: ${data.media ? `${clean(data.media, 60)}, ` : ''}${clean(data.what, 60)}`];
-  if (data.interrupted || data.what === UNFINISHED) lines.push(NOT_FINISHED);
   if (data.whatsappType) lines.push(`WhatsApp calls it "${clean(data.whatsappType, 40)}". Please open the chat to see it.`);
   if (data.contact) lines.push(`Shared contact: ${clean(data.contact.name)} ${clean(data.contact.phone, 30)}`);
   if (data.lastCopied) lines.push('This person keeps writing. Later messages this hour are only copied here if they look like danger. Please check the chat.');
@@ -180,6 +179,7 @@ export function formatStaffNote(record) {
   if (data.address) lines.push(`📍 ${clean(data.address)}`);
   if (data.location) lines.push(`🗺️ ${data.location.lat}, ${data.location.lng}`);
   lines.push(...whereItIs(record), ...requestLines(data));
+  if (data.interrupted || data.what === UNFINISHED) lines.push(NOT_FINISHED);
   if (record.receivedAt) {
     lines.push(`Sent: ${new Date(record.receivedAt).toLocaleString('en-US', { timeZone: 'America/Denver' })} Denver time`);
   }

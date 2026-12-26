@@ -60,6 +60,7 @@ describe('through the running gateway', () => {
     telegram.deliver(502, { message_id: 502, text: 'the basement is flooding' });
     const app = chat(503, 'a question in the app').catch(() => null);
     await until(() => model.state.requests.length === 3, 'the AI calls');
+    await until(async () => (await readFile(join(gateway.workspace, '.phoenix-intake', 'requests.jsonl'), 'utf8').catch(() => '')).includes('"alerted"'), 'the note about the basement');
     await gateway.kill();
     await app;
     assert.deepEqual(sentTo(501), []);

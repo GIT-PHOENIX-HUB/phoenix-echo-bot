@@ -35,7 +35,7 @@ import { createWhatsAppChannel } from './channels/whatsapp.js';
 import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
-import { IntakeStore } from './intake-store.js';
+import { IntakeStore, SentStore } from './intake-store.js';
 import { OpenMessages } from './open-messages.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
@@ -232,6 +232,7 @@ const staffAlerts = new StaffAlerts({
   problem: staffAlertProblem,
   chatProblem: () => staffChatProblem,
   perMinute: () => config.channels?.miniApp?.staffAlertsPerMinute,
+  sentStore: new SentStore(WORKSPACE),
   send: createStaffSender({
     staffChatId,
     sendMessage: (chat, text) => messageRouter.sendMessage('telegram', chat, text),
@@ -241,8 +242,18 @@ const staffAlerts = new StaffAlerts({
 // One record for every way a customer request can arrive.
 const intakeLedger = new IntakeLedger({ store: new IntakeStore(WORKSPACE), alerts: staffAlerts });
 const passToStaff = createStaffDesk({ ledger: intakeLedger, staffChatId });
+/** An app form goes to staff as a form. When it has mistakes in it they get what was typed. */
+async function handOverForm(form, message) {
+  const outcome = await takeTelegramMiniAppFallback(intakeLedger, { ...message, ...form, interrupted: true }).catch(() => null);
+  if (!outcome || outcome.fields) return passToStaff({ ...message, text: form.data });
+  return { safe: outcome.saved || outcome.alerted };
+}
 // Customer messages that have no answer yet. What a stop or a crash cuts short goes to staff at the next start.
-const openMessages = new OpenMessages({ workspace: WORKSPACE, ledger: intakeLedger, handOver: passToStaff });
+const openMessages = new OpenMessages({
+  workspace: WORKSPACE,
+  ledger: intakeLedger,
+  handOver: ({ form, ...message }) => (form ? handOverForm(form, message) : passToStaff(message))
+});
 const customerLimits = new CustomerLimits({
   workspace: WORKSPACE,
   settings: () => config.customerLimits,

@@ -146,10 +146,12 @@ export async function startStandInModel() {
  * Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat.
  * `username` is the name the token belongs to, and `membership` what the bot is in a chat ('member' unless set).
  * `keepUntilConfirmed`: as the real one, bring each message again until the bot asks for the ones after it.
+ * `onConfirmed(updates)` is called when the bot says that it has these, so they are not brought again.
+ * `hangFor` lists chats a message to which is never answered, as when Telegram is slow.
  * `failOnce` lists methods to refuse one time. `perMinute` limits how many messages one chat takes, as Telegram does for groups.
  */
 export async function startStandInTelegram() {
-  const state = { sent: [], forwarded: [], failFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false };
+  const state = { sent: [], forwarded: [], failFor: [], hangFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false };
   const taken = new Map();
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -157,6 +159,7 @@ export async function startStandInTelegram() {
     const form = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
     const method = req.url.split('?')[0].split('/').at(-1);
     let result = true;
+    if (state.hangFor.includes(form.chat_id)) return undefined;
     if (state.failFor.includes(form.chat_id)) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }));
@@ -184,7 +187,9 @@ export async function startStandInTelegram() {
     } else if (method === 'getUpdates') {
       state.polls += 1;
       if (state.keepUntilConfirmed) {
-        state.updates = state.updates.filter((update) => update.update_id >= Number(form.offset || 0));
+        const confirmed = state.updates.filter((update) => update.update_id < Number(form.offset || 0));
+        if (confirmed.length > 0) state.onConfirmed?.(confirmed);
+        state.updates = state.updates.filter((update) => !confirmed.includes(update));
         result = [...state.updates];
       } else {
         result = state.updates.splice(0);
