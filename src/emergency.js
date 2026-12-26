@@ -28,11 +28,34 @@ export function dangerLevelOfAll(value) {
   return level;
 }
 
+/** The first part of a text with danger words in it, about `size` long: a sentence where there is one. Empty when none is found. */
+export function dangerPart(value, size = 200) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const found = (part) => dangerLevel(part) !== 'none';
+  const sentence = text.split(/(?<=[.!?]) /).find((part) => part.length <= size && found(part));
+  if (sentence) return sentence;
+  for (let start = 0; start < text.length; start += size / 2) {
+    // From a whole word to a whole word: half a word can read like another one.
+    const from = start === 0 ? 0 : text.indexOf(' ', start) + 1;
+    if (start > 0 && from === 0) break;
+    const cut = text.slice(from, from + size);
+    const part = from + size < text.length && cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
+    if (found(part)) return part;
+  }
+  return '';
+}
+
 // On a staff copy: the word rules, or the assistant, saw something that may be danger.
 export const POSSIBLE_DANGER = 'possible danger, please look';
 
 // On a staff copy: the assistant was down, too slow or gave nothing, so nobody has answered this.
 export const NOT_ANSWERED = 'message the assistant did not answer';
+
+// A recording nobody has listened to yet, so it might be about danger.
+export const UNHEARD = new Set(['voice message', 'audio file']);
+
+// On a staff copy: the bot stopped or crashed before this was finished.
+export const UNFINISHED = 'message cut short when the bot stopped';
 
 /** What goes in front of an answer: the full message, the short line, or nothing. */
 export const warningFor = (level) => ({ certain: SAFETY_FIRST, possible: IF_NOW })[level] || '';

@@ -5,7 +5,7 @@
  * answered. Nothing here claims more than what happened.
  */
 
-import { copiesFile, NOT_ANSWERED, PAST_LIMIT } from './alert-rules.js';
+import { copiesFile, NOT_ANSWERED, PAST_LIMIT, UNFINISHED, UNHEARD } from './alert-rules.js';
 import { UNREADABLE } from './channels/whatsapp-policy.js';
 import { DANGER_LINE, dangerLevel, dangerLevelOfAll, warningFor } from './emergency.js';
 import { getDefaultLogger } from './logger.js';
@@ -15,8 +15,8 @@ import { OFFICE_PHONE } from './office.js';
 const logger = getDefaultLogger();
 const HOUR_MS = 60 * 60 * 1000;
 const TEXT_MAX = 2000;
-// Nobody has listened to these yet, so they might be about danger.
-const UNHEARD = new Set(['voice message', 'audio file']);
+// How many recordings an hour one chat can send staff in full, counted apart from its other notes.
+const RECORDINGS_IN_FULL = 10;
 // In an outage of the assistant, how many unanswered messages an hour go in full, from everyone together.
 const OUTAGE_IN_FULL = 5;
 const OUTAGE = 'assistant not answering';
@@ -38,12 +38,14 @@ function textForStaff(value) {
 }
 
 /**
- * Returns `passToStaff(message)`, which resolves { ok, reference }. One chat can
+ * Returns `passToStaff(message)`, which resolves { ok, safe, reference }. `safe`: staff have it, or it is saved until they do. One chat can
  * raise `limit` full notes an hour, so a stranger cannot bury real requests. Past that,
  * every message is still saved in full, and staff get one line of it in a note that
- * gathers them. Certain danger and voice messages nobody has heard always go in full.
+ * gathers them. Certain danger always goes in full. Recordings nobody has heard have their
+ * own, smaller number, because each takes two Telegram messages.
  * When the assistant is down every chat has unanswered messages, so those also have one
- * small number for everyone together, and do not use up what a single chat may raise.
+ * small number for everyone together, and do not use up what a single chat may raise. The
+ * same number holds for messages cut short when the bot stopped.
  */
 export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, now = Date.now }) {
   const recent = new Map();
@@ -63,14 +65,18 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
     const { channel, chatId, messageId } = message;
     if (String(chatId) === staffChatId()) return { ok: false };
     try {
-      const key = ledger.key(`message:${channel}:${chatId}:${message.what}`, messageId);
-      const alwaysInFull = dangerLevelOfAll(message.text) === 'certain' || UNHEARD.has(message.what);
+      // Not answered, or cut short by a stop: the same thing to staff, so one copy.
+      const outageWhat = message.what === UNFINISHED ? NOT_ANSWERED : message.what;
+      const key = ledger.key(`message:${channel}:${chatId}:${outageWhat}`, messageId);
+      const alwaysInFull = dangerLevelOfAll(message.text) === 'certain';
       let over = false;
       let last = false;
       // The same message brought again is one copy, so it takes no second place.
       if (!alwaysInFull && !ledger.has(key)) {
-        const outage = message.what === NOT_ANSWERED && overLimit(OUTAGE, OUTAGE_IN_FULL).over;
-        ({ over, last } = outage ? { over: true } : overLimit(`${channel} ${chatId}`));
+        const outage = outageWhat === NOT_ANSWERED && overLimit(OUTAGE, OUTAGE_IN_FULL).over;
+        if (outage) over = true;
+        else if (UNHEARD.has(message.what)) ({ over } = overLimit(`recordings ${channel} ${chatId}`, RECORDINGS_IN_FULL));
+        else ({ over, last } = overLimit(`${channel} ${chatId}`));
         if (over) logger.warn('Customer message saved, and only a line of it sent', { channel, why: outage ? OUTAGE : 'too many from one chat' });
       }
       const request = {
@@ -78,14 +84,18 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
         name: clean(message.name, 100), phone: clean(message.phone, 30), username: clean(message.username, 60),
         text: textForStaff(message.text)
       };
-      for (const detail of ['contact', 'location', 'fileId', 'whatsappType']) if (message[detail]) request[detail] = message[detail];
+      for (const detail of ['contact', 'location', 'fileId', 'whatsappType', 'media']) if (message[detail]) request[detail] = message[detail];
       // What makes it the same message. How it is sent to staff is not part of that.
-      const content = { ...request };
+      const content = { ...request, what: outageWhat };
       // Say so once, so staff know to look in the chat for the rest.
       if (last && message.what === PAST_LIMIT) request.lastCopied = true;
       if (over) request.summaryOnly = true;
-      const outcome = await ledger.take({ key, content, request, source: channel });
-      return { ok: outcome.saved && outcome.alerted, reference: outcome.reference };
+      const outcome = await ledger.take({
+        key, content, request, source: channel, receivedAt: message.receivedAt,
+        // The message itself, whatever the note about it is called: see open-messages.js.
+        origin: ledger.key(`message:${channel}:${chatId}`, message.origin ?? messageId)
+      });
+      return { ok: outcome.saved && outcome.alerted, safe: outcome.saved || outcome.alerted, reference: outcome.reference };
     } catch (error) {
       logger.error('Customer message could not be passed to staff', { channel, error: error.message });
       return { ok: false };

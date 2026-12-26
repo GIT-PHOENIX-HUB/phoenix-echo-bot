@@ -5,7 +5,7 @@
  * text on purpose: customer input is never parsed as Telegram markup.
  */
 
-import { dangerLevelOfAll, NOT_ANSWERED, POSSIBLE_DANGER } from './emergency.js';
+import { dangerLevelOfAll, dangerPart, NOT_ANSWERED, POSSIBLE_DANGER, UNFINISHED, UNHEARD } from './emergency.js';
 import { submissionKind } from './miniapp-validate.js';
 
 const CATEGORIES = {
@@ -69,9 +69,24 @@ export function noteDanger(request) {
 }
 
 const HEADINGS = { certain: '🚨 POSSIBLE EMERGENCY: call now', possible: '👀 PLEASE LOOK: this may be about danger' };
-const short = (request, reference) => {
+const NOT_FINISHED = 'The bot stopped before this was finished. The customer may have had no answer. Please contact them.';
+const LINE_TEXT = 100;
+const LOOK_TEXT = 200;
+
+/** The start of the message. When it holds danger the rules know, the part with those words, wherever it is. */
+function lineText(text) {
+  const all = clean(text, Infinity);
+  if (all.length <= LINE_TEXT) return all;
+  const level = dangerLevelOfAll(all);
+  const part = level === 'none' ? '' : dangerPart(all, LOOK_TEXT);
+  if (!part) return clean(all, level === 'none' ? LINE_TEXT : LOOK_TEXT);
+  return `${all.startsWith(part) ? '' : '… '}${part}${all.endsWith(part) ? '' : ' …'}`;
+}
+
+/** One message in a note that gathers several. */
+export const summaryLine = (request, reference) => {
   const from = [clean(request.name, 60), `${clean(request.channel, 40)} ${clean(request.chatId, 80)}`, request.username && `@${clean(request.username, 60)}`];
-  return `• ${reference} ${from.filter(Boolean).join(', ')}: ${clean(request.text, 100) || clean(request.what, 60)}`;
+  return `• ${reference} ${from.filter(Boolean).join(', ')}: ${[clean(request.media, 60), lineText(request.text)].filter(Boolean).join(': ') || clean(request.what, 60)}`;
 };
 
 const HOME_SIZES = {
@@ -132,7 +147,8 @@ function requestLines(data) {
     }
     return lines;
   }
-  const lines = [`${clean(data.channel, 40)} MESSAGE: ${clean(data.what, 60)}`];
+  const lines = [`${clean(data.channel, 40)} MESSAGE: ${data.media ? `${clean(data.media, 60)}, ` : ''}${clean(data.what, 60)}`];
+  if (data.interrupted || data.what === UNFINISHED) lines.push(NOT_FINISHED);
   if (data.whatsappType) lines.push(`WhatsApp calls it "${clean(data.whatsappType, 40)}". Please open the chat to see it.`);
   if (data.contact) lines.push(`Shared contact: ${clean(data.contact.name)} ${clean(data.contact.phone, 30)}`);
   if (data.lastCopied) lines.push('This person keeps writing. Later messages this hour are only copied here if they look like danger. Please check the chat.');
@@ -175,28 +191,36 @@ export function formatStaffNote(record) {
 /** One note for several messages, so a lot of them does not flood staff. */
 export function formatStaffNotes(records) {
   if (records.every(({ request }) => request.summaryOnly)) {
-    const line = ({ request, reference }) => short(request, reference);
+    const line = ({ request, reference }) => summaryLine(request, reference);
     const flagged = records.filter(({ request }) => noteDanger(request) !== 'none');
     const others = records.filter((record) => !flagged.includes(record));
-    const outage = records.every(({ request }) => request.what === NOT_ANSWERED);
-    const why = outage ? 'the assistant is not answering customers' : 'this chat passed the hourly number of notes';
+    const all = (what) => records.every(({ request }) => request.what === what);
+    const [why, ending] = (all(NOT_ANSWERED) && ['the assistant is not answering customers', 'Nobody has answered these. Please check the chats.'])
+      || (all(UNFINISHED) && ['the bot stopped before these were finished', 'These customers may have had no answer. Please contact them.'])
+      || ['this chat passed the hourly number of notes', 'Please check the chat.'];
+    const recordings = records.some(({ request }) => UNHEARD.has(request.media || request.what));
     return [
       ...(flagged.length > 0 ? [HEADINGS.possible, ...flagged.map(line), ''] : []),
       `${records.length === 1 ? '1 more message' : `${records.length} more messages`} saved in full on the bot. Only a line of each is sent, because ${why}${others.length > 0 ? ':' : '.'}`,
       ...others.map(line),
-      outage ? 'Nobody has answered these. Please check the chats.' : 'Please check the chat.'
+      ...(recordings ? ['Recordings are not copied here, and nobody has listened to them. Please contact these customers.'] : []),
+      ...(records.some(({ request }) => request.interrupted) ? ['The bot stopped before some of these were finished, so the customer may have had no answer.'] : []),
+      ending
     ].join('\n').slice(0, TELEGRAM_LIMIT);
   }
   if (records.length === 1) return formatStaffNote(records[0]);
   const danger = records.some(({ request }) => isEmergencyRequest(request));
+  const look = !danger && records.some(({ request }) => noteDanger(request) === 'possible');
   const lines = [
-    ...(danger ? ['🚨 POSSIBLE EMERGENCY: call now'] : []),
+    ...(danger ? [HEADINGS.certain] : []),
+    ...(look ? [HEADINGS.possible] : []),
     danger ? `${records.length} more messages:` : `${records.length} messages past the limit, not answered by the assistant:`
   ];
   for (const { request, reference } of records) {
     const from = [clean(request.name, 100), clean(request.phone, 30), `${clean(request.channel, 40)} ${clean(request.chatId, 80)}`, request.username && `@${clean(request.username, 60)}`];
     lines.push('', `👤 ${from.filter(Boolean).join(', ')} (${reference})`, `💬 ${clean(request.text, 2000)}`);
     if (request.lastCopied) lines.push('This person keeps writing. Please check the chat.');
+    if (request.interrupted) lines.push(NOT_FINISHED);
   }
   return lines.join('\n').slice(0, TELEGRAM_LIMIT);
 }

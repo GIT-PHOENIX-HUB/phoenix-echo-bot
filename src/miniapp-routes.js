@@ -383,6 +383,7 @@ export function registerMiniAppRoutes(app, deps = {}) {
     miniApp = {},
     passToStaff = null,
     limits = null,
+    openMessages = null,
     isStaff = () => false,
     fetchImpl = fetch
   } = deps;
@@ -483,17 +484,19 @@ export function registerMiniAppRoutes(app, deps = {}) {
     const session = `miniapp-${person}-${conversation}`;
     // Every tap on Try Again is a new request. The same words from one person within the hour are one message.
     const sameWords = () => createHash('sha256').update(`${Math.floor((deps.now || Date.now)() / HOUR_MS)}\n${message}`).digest('hex').slice(0, 32);
-    const alertStaff = (what) => void passToStaff?.({
-      channel: 'Mini app chat', chatId: person, messageId: what === NOT_ANSWERED ? sameWords() : requestId, what, text: message,
+    const forStaff = {
+      channel: 'Mini app chat', chatId: person, origin: requestId, text: message,
       name: req.telegramUser?.name, username: req.telegramUser?.username
-    });
+    };
+    const alertStaff = (what) => passToStaff?.({ ...forStaff, messageId: what === NOT_ANSWERED ? sameWords() : requestId, what });
     if (danger === 'certain') alertStaff(DANGER_WORDS);
     if (danger === 'possible') alertStaff(POSSIBLE_DANGER);
     const warning = warningFor(danger);
     const answer = (response) => res.json(envelope({ data: { response, danger }, requestId }));
     if (tooLong) return answer(`${warning}\n\nThat message was too long for me to answer. Please call us at ${OFFICE_PHONE}.`);
-    // Too many in one minute. Never silence: the 911 line, and staff get what was turned away.
-    if (tooFast(person)) {
+    // Too many in one minute, from this person or from their internet address. Never silence:
+    // the 911 line, and staff get what was turned away.
+    if (req.addressIsBusy || tooFast(person)) {
       if (danger !== 'none') return answer(danger === 'certain' ? SAFETY_FIRST : `${IF_NOW}\n\n${TOO_FAST_NOTICE}`);
       alertStaff(PAST_LIMIT);
       res.setHeader('Retry-After', '60');
@@ -505,7 +508,10 @@ export function registerMiniAppRoutes(app, deps = {}) {
       if (!allow && danger === 'none') alertStaff(PAST_LIMIT);
       if (!allow) return answer(danger === 'certain' ? SAFETY_FIRST : `${warning ? `${warning}\n\n` : ''}${LIMIT_NOTICE}`);
     }
+    // On the disk until it is answered, so a stop or a crash does not lose it.
+    const track = isStaff(person) ? null : openMessages?.begin({ ...forStaff, messageId: sameWords() });
     try {
+      await track?.saved;
       const response = await askAssistant(handleMessage, {
         session,
         text: message,
@@ -515,12 +521,18 @@ export function registerMiniAppRoutes(app, deps = {}) {
         isStaff: isStaff(person)
       });
       if (!response) throw new Error('Assistant returned no answer');
-      return answer(warning ? `${warning}\n\n${response}` : response);
+      answer(warning ? `${warning}\n\n${response}` : response);
+      await track?.finish();
+      return undefined;
     } catch (error) {
       logger.error('MiniApp chat error', { error: error.message, requestId });
-      if (danger === 'certain') return answer(SAFETY_FIRST);
-      if (danger === 'possible') return answer(`${IF_NOW}\n\nSorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`);
-      return refuse(req, res, 502, CHAT_DOWN);
+      if (danger === 'certain') answer(SAFETY_FIRST);
+      else if (danger === 'possible') answer(`${IF_NOW}\n\nSorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`);
+      else refuse(req, res, 502, CHAT_DOWN);
+      await track?.failed(error);
+      return undefined;
+    } finally {
+      track?.close();
     }
   });
 

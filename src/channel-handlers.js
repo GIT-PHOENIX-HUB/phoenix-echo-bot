@@ -11,6 +11,7 @@ import { DANGER_LINE, dangerLevelOfAll, warningFor } from './emergency.js';
 import { askAssistant } from './customer-answer.js';
 import { customerWord } from './customer-messages.js';
 import { OFFICE_PHONE } from './office.js';
+import { cutShortReply } from './open-messages.js';
 import { normalizeWhatsAppGroupIds as normalizeIdList } from './channels/whatsapp-policy.js';
 
 export { normalizeIdList };
@@ -69,6 +70,7 @@ function sessionFor(channel, audience, chatId, person) {
 /**
  * `config` is the channel's settings, or a function that gives the current ones.
  * The Telegram adapter sends whatever this returns, so this must not reply itself.
+ * `message.saved` resolves once the message is on the disk. The assistant is asked after that.
  */
 export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff, limits, staffChatId = () => '' } = {}) {
   return async (message) => {
@@ -86,6 +88,7 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
       text: message.text, alreadyCounted: message.alreadyCounted
     }, () => alertStaff(PAST_LIMIT));
     if (!allow) return notice;
+    await message.saved;
     return askAssistant(handleMessage, {
       session: sessionFor('telegram', audience, message.chatId, person),
       text: message.text,
@@ -105,8 +108,8 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
 }
 
 /** The WhatsApp channel ignores the return value, so this one does the reply. */
-export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler, limits } = {}) {
-  return async (message) => {
+export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler, limits, openMessages } = {}) {
+  const handle = async (message, track) => {
     const audience = audienceFor(message.chatId, operatorsIn(config));
     const forStaff = {
       channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || PAST_LIMIT,
@@ -132,6 +135,7 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
       return notice;
     }
     let response;
+    await track?.saved;
     try {
       const person = message.isGroup ? message.from : '';
       response = await askAssistant(handleMessage, {
@@ -158,5 +162,32 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
     }
     if (message.reply) await message.reply(response);
     return response;
+  };
+
+  return async (message) => {
+    const isStaff = isOperatorPerson([message.chatId, message.from, `${message.from}@c.us`], config);
+    // Photos and the like go to staff at once and never to the assistant.
+    if (!openMessages || isStaff || message.mediaKind) return handle(message, null);
+    const track = openMessages.begin({
+      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, name: message.fromName, phone: message.from, text: message.body
+    });
+    try {
+      const earlier = await track.earlier;
+      if (earlier === 'finished') return null;
+      let answer;
+      if (earlier) {
+        answer = cutShortReply(message.body);
+        await message.reply?.(answer);
+      } else {
+        answer = await handle(message, track);
+      }
+      await track.finish();
+      return answer;
+    } catch (error) {
+      if (error.answered) await track.failed(error);
+      throw error;
+    } finally {
+      track.close();
+    }
   };
 }

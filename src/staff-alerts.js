@@ -5,6 +5,8 @@
  * Danger goes first: it never waits for other alerts, they wait for it, and it is tried
  * again within seconds. Telegram takes about 20 messages a minute into one group, so other
  * alerts are held to fewer than that and there is always room for danger.
+ * After danger come the notes marked "please look", then the rest. Each of those two kinds
+ * leaves some of every minute to the other, so neither can hold the other back.
  * Logs carry the reference number only, never customer details.
  */
 
@@ -20,6 +22,21 @@ const DANGER_TIMEOUT_MS = 10_000;
 const DANGER_RETRY_MS = [500, 1000, 2000, 3000, ...Array(24).fill(5000), 30_000];
 const ALERTS_PER_MINUTE = 14;
 const NOTE_SIZE = 3500; // Telegram takes 4096 characters
+// How many of a minute's messages "please look" notes always leave for ordinary ones, and the other way round.
+const mostOfOneKind = (limit) => Math.max(1, limit - Math.max(1, Math.floor(limit / 4)));
+
+/** Everyone's first one, then everyone's second one, and so on. */
+function inTurn(entries) {
+  const turns = new Map();
+  return entries
+    .map((entry) => {
+      const turn = turns.get(entry.alert.person) || 0;
+      turns.set(entry.alert.person, turn + 1);
+      return { entry, turn };
+    })
+    .sort((a, b) => a.turn - b.turn)
+    .map(({ entry }) => entry);
+}
 
 export class StaffAlerts {
   /**
@@ -34,7 +51,7 @@ export class StaffAlerts {
   }) {
     Object.assign(this, { send, problem, perMinute, retryMs, dangerRetryMs, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
     this.waiting = new Map();
-    this.sentAt = []; // when each Telegram message of the last minute was started
+    this.sentAt = []; // each Telegram message of the last minute: { at, look }
     this.groups = new Map(); // group -> when its last notes were started
     this.pausedUntil = 0; // Telegram said to slow down. Danger does not wait for this.
     this.timer = null;
@@ -79,7 +96,7 @@ export class StaffAlerts {
   pump() {
     clearTimeout(this.timer);
     const now = Date.now();
-    this.sentAt = this.sentAt.filter((at) => now - at < this.minuteMs);
+    this.sentAt = this.sentAt.filter(({ at }) => now - at < this.minuteMs);
     for (const [group, times] of this.groups) {
       if (now - times.at(-1) >= this.minuteMs) this.groups.delete(group);
     }
@@ -103,17 +120,18 @@ export class StaffAlerts {
       if ((started || entry.attempts > 0) && entry.attempts < this.dangerRetryMs.length) holding = true;
     }
     if (!holding) {
-      for (const entry of entries.filter(({ alert, sending }) => !alert.danger && !sending)) {
-        if (entry.sending) continue; // it went along with the one before
-        const limit = this.perMinute();
-        const cost = Math.min(entry.alert.cost || 1, limit);
-        const over = this.sentAt.length + cost - limit;
-        const opensAt = Math.max(this.pausedUntil, over > 0 ? this.sentAt[over - 1] + this.minuteMs : 0);
-        if (opensAt > now) {
-          next = Math.min(next, opensAt);
-          break;
+      const others = entries.filter(({ alert, sending }) => !alert.danger && !sending);
+      const look = inTurn(others.filter(({ alert }) => alert.look));
+      for (const kind of [look, others.filter(({ alert }) => !alert.look)]) {
+        for (const entry of kind) {
+          if (entry.sending) continue; // it went along with the one before
+          const opensAt = this.roomAt(entry.alert);
+          if (opensAt > now) {
+            next = Math.min(next, opensAt);
+            break;
+          }
+          start(entry);
         }
-        start(entry);
       }
     }
     if (next < Infinity) {
@@ -122,29 +140,44 @@ export class StaffAlerts {
     }
   }
 
+  /** When this one fits within the number of messages a minute, for its kind and for all together. */
+  roomAt({ cost = 1, look = false }) {
+    const limit = this.perMinute();
+    const most = mostOfOneKind(limit);
+    const opens = (sent, max) => {
+      const over = sent.length + Math.min(cost, max) - max;
+      return over > 0 ? sent[over - 1].at + this.minuteMs : 0;
+    };
+    return Math.max(this.pausedUntil, opens(this.sentAt, limit), opens(this.ofKind(look), most));
+  }
+
+  ofKind(look) {
+    return this.sentAt.filter((one) => Boolean(one.look) === Boolean(look));
+  }
+
   groupOpensAt({ group, burst, gap }, now) {
     const times = (this.groups.get(group) || []).filter((at) => now - at < this.minuteMs);
     return !group || times.length < burst ? 0 : times.at(-1) + gap * this.minuteMs;
   }
 
-  /** The alerts that share this one's note: those marked `first`, then each person in turn, as many as fit. */
+  /**
+   * The alerts that share this one's note: each person in turn, as many as fit. Their files are
+   * copied one by one, so a note takes at most half of a minute's messages, and never more than are left.
+   */
   gather(entry, now) {
     const { group } = entry.alert;
     if (!group) return [entry];
-    const turns = new Map();
-    const ready = [...this.waiting.values()]
-      .filter((other) => other.alert.group === group && !other.sending && other.readyAt <= now)
-      .map((other) => {
-        const turn = turns.get(other.alert.person) || 0;
-        turns.set(other.alert.person, turn + 1);
-        return { other, turn };
-      })
-      .sort((a, b) => Number(Boolean(b.other.alert.first)) - Number(Boolean(a.other.alert.first)) || a.turn - b.turn);
+    const ready = inTurn([...this.waiting.values()]
+      .filter((other) => other.alert.group === group && !other.sending && other.readyAt <= now));
+    const limit = this.perMinute();
+    const most = Math.min(limit / 2, limit - this.sentAt.length, mostOfOneKind(limit) - this.ofKind(entry.alert.look).length);
     const batch = [];
     let size = 0;
-    for (const { other } of ready) {
+    let cost = 1;
+    for (const other of ready) {
       size += other.alert.size || 0;
-      if (batch.length > 0 && size > NOTE_SIZE) break;
+      cost += (other.alert.cost || 1) - 1;
+      if (batch.length > 0 && (size > NOTE_SIZE || cost > most)) break;
       batch.push(other);
     }
     return batch;
@@ -155,7 +188,7 @@ export class StaffAlerts {
     for (const entry of batch) entry.sending = true;
     // One note for the batch, and one more Telegram message for every file in it.
     const cost = (alert.cost || 1) + batch.slice(1).reduce((sum, entry) => sum + Math.max(0, (entry.alert.cost || 1) - 1), 0);
-    for (let part = 0; part < cost; part += 1) this.sentAt.push(now);
+    for (let part = 0; part < cost; part += 1) this.sentAt.push({ at: now, look: alert.look });
     if (alert.group) this.groups.set(alert.group, [...(this.groups.get(alert.group) || []), now]);
     let timer;
     try {

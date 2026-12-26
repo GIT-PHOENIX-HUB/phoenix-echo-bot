@@ -54,6 +54,8 @@ the same person there is counted separately; only the ceiling for everyone spans
   still answered, from a reserve of one fifth of the ceiling. So the most the AI is asked in a day is the ceiling plus a fifth.
 - The app chat also takes 30 questions a minute from one signed-in person (`channels.miniApp.chatPerMinute`, env
   `PHOENIX_MINIAPP_CHAT_PER_MINUTE`). Past it the person gets the 911 line and the office number, and staff get the message.
+  The same happens when their internet address has made more than 120 requests in a minute, whoever made them. A message
+  without a valid sign-in is refused there, and nothing of it is kept or passed on.
 - **Two levels of danger** (`src/danger-rules.js`). *Certain*: the full 911 message, and an urgent alert headed
   "POSSIBLE EMERGENCY: call now". *Possible*: the 911 line before the normal answer, and an ordinary staff copy headed
   "PLEASE LOOK: this may be about danger". Neither is held back by any limit above.
@@ -62,7 +64,9 @@ the same person there is counted separately; only the ceiling for everyone spans
   (`src/customer-answer.js`). Operators and the staff chat see answers as they are.
 - One chat gets 30 full staff notes an hour. Past that every message is still saved in full on the bot, and staff get one
   line of each in a note that gathers them, with the reference to look it up. Certain danger always goes in full.
-  A line that may be about danger goes in front, under "PLEASE LOOK".
+  A line that may be about danger goes in a note of its own, under "PLEASE LOOK", and shows the part with the danger words.
+- One chat gets 10 recordings (voice or audio) an hour sent to staff in full. The rest are saved and come as a line each. They
+  are not copied to the staff chat, so staff have to contact that customer.
 - **When the AI is down, takes longer than 40 seconds or gives nothing**, the customer gets the 911 line and the office number, and
   staff get the message. The first 5 an hour go in full, from everyone together. The rest come as a line each, one note a minute.
 - A Telegram message edited to say danger is handled as a new message. Other edits are left alone.
@@ -83,9 +87,20 @@ the same person there is counted separately; only the ceiling for everyone spans
 
 ## Which staff alerts go first
 - Danger goes ahead of everything and is tried again within seconds. Other alerts wait for it.
+- Then the notes marked "PLEASE LOOK", then all others. Each of these two kinds leaves about a quarter of every minute to the
+  other, so a pile of one never stops the other.
 - Other alerts use at most 14 Telegram messages a minute (`channels.miniApp.staffAlertsPerMinute`, env
   `PHOENIX_STAFF_ALERTS_PER_MINUTE`), because Telegram takes about 20 into one group. A pile of photos arrives later, never lost.
 - Many danger messages from one person: three a minute go at once, the rest are gathered into a note every 15 seconds.
+
+## When the bot stops or crashes
+- Each customer message is written to `<workspace>/.phoenix-intake/open-messages.jsonl` before the AI is asked, and crossed off
+  once the customer has an answer. It holds customer information, like `requests.jsonl` beside it.
+- A normal stop takes no new Telegram messages and waits up to 5 seconds for answers under way. Whoever has none by then gets the
+  911 line and the office number, and staff get the message. Give the bot 15 seconds to stop before it is killed.
+- At the next start staff get every message that was cut short, once: "The customer may have had no answer". A message staff
+  already had a note about is not sent again. The AI is not asked about old messages.
+- Nothing is sent while the bot is off. Staff hear of a crash when it starts again.
 
 ## Danger words
 `src/danger-rules.js` decides, for the bot and the app. No list knows every word. The app also shows a fixed 911 line, and

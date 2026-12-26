@@ -9,6 +9,7 @@ import TelegramBot from 'node-telegram-bot-api';
 import { getDefaultLogger } from '../logger.js';
 import { DANGER_LINE, SAFETY_FIRST, dangerLevelOfAll, warningFor } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
+import { cutShortReply } from '../open-messages.js';
 import { handleTelegramCommand } from './telegram-commands.js';
 
 const logger = getDefaultLogger();
@@ -100,6 +101,7 @@ export class TelegramAdapter {
     this.webAppDataHandler = options.webAppDataHandler || null;
     this.mediaHandler = options.mediaHandler || null;
     this.claimVoice = options.claimVoice || null;
+    this.openMessages = options.openMessages || null;
     this.isStaff = options.isStaff || (() => false);
     this.bot = null;
     this.ready = false;
@@ -121,6 +123,7 @@ export class TelegramAdapter {
 
   _setupHandlers() {
     this.bot.on('message', async (msg) => {
+      let track = null;
       try {
         if (msg.web_app_data) {
           await this._handleWebAppData(msg);
@@ -139,12 +142,12 @@ export class TelegramAdapter {
             return;
           }
         }
-        if (msg.voice || msg.audio) {
-          await this._handleVoiceMessage(msg, msg.audio ? 'audio' : 'voice');
-          return;
-        }
-        if (msg.text) {
-          await this._handleTextMessage(msg);
+        if (msg.text || msg.voice || msg.audio) {
+          track = this._writeDown(msg);
+          if (await this._cameBefore(msg, track)) return;
+          if (msg.text) await this._handleTextMessage(msg, track);
+          else await this._handleVoiceMessage(msg, msg.audio ? 'audio' : 'voice', track);
+          await track?.finish();
           return;
         }
         await this._handleMedia(msg);
@@ -153,31 +156,68 @@ export class TelegramAdapter {
         try {
           const warning = warningFor(dangerLevelOfAll([msg.text, msg.caption, msg.web_app_data?.data].join('\n')));
           await this.bot.sendMessage(msg.chat.id, `${warning || DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
+          await track?.failed(error);
         } catch (e) { /* best effort */ }
+      } finally {
+        track?.close();
       }
     });
 
     // A message changed into one about danger is treated as a new message: the person gets the
     // 911 message and staff are alerted. Any other edit was answered already and is left alone.
     this.bot.on('edited_message', async (msg) => {
+      let track = null;
       try {
         const text = msg.text || msg.caption || '';
         if (dangerLevelOfAll(text) === 'none') return;
         // Its own ID, so the staff note is not taken for a repeat of the first one.
         const edited = { ...msg, message_id: `${msg.message_id}-edit-${msg.edit_date || 0}` };
-        if (msg.text) await this._handleTextMessage(edited);
-        else await this._handleMedia(edited);
+        if (!msg.text) {
+          await this._handleMedia(edited);
+          return;
+        }
+        track = this._writeDown(edited);
+        if (await this._cameBefore(edited, track)) return;
+        await this._handleTextMessage(edited, track);
+        await track?.finish();
       } catch (error) {
         logger.error('Telegram edited message error', { chatId: msg.chat?.id, error: error.message });
         try {
           await this.bot.sendMessage(msg.chat.id, `${SAFETY_FIRST}\n\nSorry, that did not work. Please call us at ${OFFICE_PHONE}.`);
         } catch (e) { /* best effort */ }
+      } finally {
+        track?.close();
       }
     });
 
     this.bot.on('polling_error', (error) => {
       logger.error('Telegram polling error', { error: error.message });
     });
+  }
+
+  /** Put a customer's message on the disk until it is answered, see open-messages.js. */
+  _writeDown(msg) {
+    if (!this.openMessages || this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) return null;
+    const recording = msg.voice || msg.audio;
+    const { chatId, messageId, name, username, text, fileId, what } = describeTelegramMedia(msg);
+    return this.openMessages.begin({
+      channel: 'Telegram', chatId, messageId, name, username, text: msg.text || text, fileId, media: recording ? what : undefined
+    });
+  }
+
+  /**
+   * After a restart Telegram can bring a message again. Answered then: nothing more to say.
+   * Cut short then: staff have it, so the person gets the office number and no late answer.
+   */
+  async _cameBefore(msg, track) {
+    const earlier = await track?.earlier;
+    if (!earlier) return false;
+    logger.info('Telegram brought a message from before the restart again', { chatId: msg.chat.id, earlier });
+    if (earlier === 'open') {
+      await this.bot.sendMessage(msg.chat.id, cutShortReply(msg.text || msg.caption));
+      await track.finish();
+    }
+    return true;
   }
 
   /** Photos, files, contacts and anything else without text. Never left unanswered. */
@@ -236,7 +276,7 @@ export class TelegramAdapter {
     for (const part of splitForTelegram(response)) await this.bot.sendMessage(chatId, part);
   }
 
-  async _handleTextMessage(msg) {
+  async _handleTextMessage(msg, track = null) {
     const chatId = msg.chat.id;
     const fromName = msg.from?.first_name || 'Unknown';
 
@@ -249,13 +289,14 @@ export class TelegramAdapter {
       fromName,
       source: 'telegram',
       messageType: 'text',
+      saved: track?.saved,
       reply: async (text) => { await this.bot.sendMessage(chatId, text); }
     });
 
     await this._answer(chatId, response);
   }
 
-  async _handleVoiceMessage(msg, type = 'voice') {
+  async _handleVoiceMessage(msg, type = 'voice', track = null) {
     const chatId = msg.chat.id;
     const fromName = msg.from?.first_name || 'Unknown';
     const fileId = type === 'audio' ? msg.audio.file_id : msg.voice.file_id;
@@ -265,6 +306,7 @@ export class TelegramAdapter {
     // Only for show. Not waited for: refused or stuck, it must never cost us the message.
     void Promise.resolve().then(() => this.bot.sendChatAction(chatId, 'typing')).catch(() => {});
 
+    await track?.saved;
     try {
       // 1. Get file path from Telegram
       const file = await this.bot.getFile(fileId);
@@ -383,6 +425,11 @@ export class TelegramAdapter {
   }
 
   isReady() { return this.ready; }
+
+  /** Take no new messages. Replies and staff notes still go out. What comes now is brought again after the restart. */
+  stopReceiving() {
+    void Promise.resolve(this.bot?.stopPolling()).catch(() => {});
+  }
 
   async cleanup() {
     if (this.bot) {

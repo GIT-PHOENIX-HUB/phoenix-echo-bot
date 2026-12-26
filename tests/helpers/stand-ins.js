@@ -113,13 +113,14 @@ export async function startStandInRuntime() {
 
 /**
  * Stand-in for the AI model. Records what it was sent and answers a fixed line.
- * Set `state.stopReason` and `state.text` to end an answer another way.
+ * Set `state.stopReason` and `state.text` to end an answer another way, and `state.delayMs` to answer late.
  */
 export async function startStandInModel() {
-  const state = { mode: 'ok', requests: [], stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
+  const state = { mode: 'ok', delayMs: 0, requests: [], stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
   const server = createServer(async (req, res) => {
     const body = await readJson(req);
     state.requests.push(body);
+    if (state.delayMs > 0) await new Promise((done) => { setTimeout(done, state.delayMs).unref(); });
     if (state.mode === 'down') {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'secret model detail' } }));
@@ -274,8 +275,14 @@ export async function startGateway({ runtimeUrl, modelUrl, env = {}, workspace }
     url,
     workspace: dir,
     output: () => output,
+    /** kill -9: the bot gets no chance to finish anything. */
+    kill: () => new Promise((done) => {
+      if (child.exitCode !== null || child.signalCode) return done();
+      child.once('exit', done);
+      child.kill('SIGKILL');
+    }),
     close: () => new Promise((done) => {
-      if (child.exitCode !== null) return done();
+      if (child.exitCode !== null || child.signalCode) return done();
       child.once('exit', done);
       child.kill('SIGTERM');
     })

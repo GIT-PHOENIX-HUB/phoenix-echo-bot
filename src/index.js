@@ -35,6 +35,7 @@ import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
 import { IntakeStore } from './intake-store.js';
+import { OpenMessages } from './open-messages.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk, createStaffSender } from './customer-messages.js';
@@ -239,6 +240,8 @@ const staffAlerts = new StaffAlerts({
 // One record for every way a customer request can arrive.
 const intakeLedger = new IntakeLedger({ store: new IntakeStore(WORKSPACE), alerts: staffAlerts });
 const passToStaff = createStaffDesk({ ledger: intakeLedger, staffChatId });
+// Customer messages that have no answer yet. What a stop or a crash cuts short goes to staff at the next start.
+const openMessages = new OpenMessages({ workspace: WORKSPACE, ledger: intakeLedger, handOver: passToStaff });
 const customerLimits = new CustomerLimits({
   workspace: WORKSPACE,
   settings: () => config.customerLimits,
@@ -284,6 +287,7 @@ if (whatsappConfig.enabled) {
       createWhatsAppMessageHandler(handleMessage, channelSettings('whatsapp'), {
         passToStaff,
         limits: customerLimits,
+        openMessages,
         mediaHandler: mediaHandlerFor('whatsapp')
       })
     );
@@ -332,6 +336,7 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
     }, createTelegramMessageHandler(handleMessage, channelSettings('telegram'), { passToStaff, limits: customerLimits, staffChatId }), {
       isStaff: isTelegramStaff,
+      openMessages,
       mediaHandler: mediaHandlerFor('telegram'),
       // Without a key nothing is transcribed or paid for, so nothing is counted.
       claimVoice: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey
@@ -352,6 +357,7 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
 
 void checkStaffAlerts();
 void intakeLedger.load();
+void openMessages.load();
 void customerLimits.load();
 {
   const { exemptIds, ...limits } = config.customerLimits;
@@ -445,9 +451,20 @@ function dangerInAppChat(req) {
 const tooManyFrom = (req, error) => (/^\/api\/miniapp\//i.test(req.originalUrl)
   ? { success: false, error: `${error}, or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}` }
   : { error });
+// Everyone behind one internet address shares this limit, signed in or not. So a signed-in app chat message
+// past it still goes on, marked: miniapp-routes.js does not ask the AI, and passes it to staff the way it does
+// past the limit for each person. Without a real, fresh signature it ends here, and nothing is read or kept.
 const generalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
   skip: dangerInAppChat,
+  handler: (req, res, next, options) => {
+    if (miniAppConfig.enabled && isAppChat(req)
+      && validateTelegramInitData(req.get('X-Telegram-Init-Data'), telegramConfig.botToken)) {
+      req.addressIsBusy = true;
+      return next();
+    }
+    return res.status(options.statusCode).json(options.message(req));
+  },
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
@@ -542,6 +559,7 @@ if (miniAppConfig.enabled) {
     runtime: () => config.runtime,
     passToStaff,
     limits: customerLimits,
+    openMessages,
     isStaff: isTelegramStaff,
     chatPerMinute: () => config.channels?.miniApp?.chatPerMinute,
     miniApp: () => config.channels?.miniApp || miniAppConfig
@@ -1129,6 +1147,21 @@ async function closeWebSocketClients(timeoutMs = 3000) {
   ]);
 }
 
+// How long a stop waits for answers under way, and then for the replies that say there is none. Together
+// under the 10 seconds many hosts give a program before they kill it.
+const STOP_WAIT_MS = 5000;
+const STOP_REPLY_MS = 2000;
+const giveUp = new Set(); // one for each customer answer under way
+
+/** Let answers under way finish. Then customers get the 911 line instead, and staff the message. */
+async function finishAnswers() {
+  messageRouter.adapters.get('telegram')?.stopReceiving?.();
+  if (await openMessages.idle(STOP_WAIT_MS)) return;
+  for (const stop of giveUp) stop(new Error('The bot is stopping'));
+  const done = await openMessages.idle(STOP_REPLY_MS);
+  logEvent('warn', 'shutdown_answers_cut_short', { allReplied: done });
+}
+
 async function gracefulShutdown(signal, cause = null) {
   if (isShuttingDown) {
     return;
@@ -1143,8 +1176,15 @@ async function gracefulShutdown(signal, cause = null) {
   const forcedExit = setTimeout(() => {
     logEvent('error', 'shutdown_forced_exit', { signal });
     process.exit(cause ? 1 : 0);
-  }, 6000);
+  }, 6000 + STOP_WAIT_MS + STOP_REPLY_MS);
   forcedExit.unref();
+
+  try {
+    await finishAnswers();
+    logEvent('info', 'shutdown_answers_finished');
+  } catch (error) {
+    logEvent('error', 'shutdown_answers_failed', { message: error.message });
+  }
 
   try {
     const snapCount = await snapshotTrackedSessions();
@@ -1392,6 +1432,16 @@ function normalizeModelContent(content) {
  * Handle incoming message - core agent loop
  */
 async function handleMessage(sessionId, userMessage, context = {}) {
+  if (context.audience !== 'customer') return answerMessage(sessionId, userMessage, context);
+  // An error, so the channel gives the 911 line and staff get the message.
+  if (isShuttingDown) throw new Error('The bot is stopping');
+  return new Promise((resolve, reject) => {
+    giveUp.add(reject);
+    answerMessage(sessionId, userMessage, context).then(resolve, reject).finally(() => giveUp.delete(reject));
+  });
+}
+
+async function answerMessage(sessionId, userMessage, context) {
   if (isShuttingDown) {
     return 'Gateway is shutting down. Please retry in a moment.';
   }

@@ -94,7 +94,8 @@ async function inTime(work, waitMs) {
  * @param {'certain'|'possible'|'none'} message.danger what the word rules said, and the person was already warned of
  * @param {(what: string) => void} [message.alertStaff]
  * @param {boolean} [message.isStaff] operators and the staff chat get the answer untouched
- * Throws when there is no answer. `error.passedOn` is set when that made a staff copy of the message.
+ * Throws when there is no answer. `error.passedOn` is set when that made a staff copy of the message,
+ * and `error.noted` is what became of the copy.
  */
 export async function askAssistant(handleMessage, { session, text, context, danger = 'none', alertStaff, isStaff = false, waitMs = ANSWER_WAIT_MS }) {
   if (context.audience !== 'customer' || isStaff) return handleMessage(session, text, context);
@@ -102,7 +103,8 @@ export async function askAssistant(handleMessage, { session, text, context, dang
   let answer;
   let failure;
   // After a danger warning staff have the message already.
-  const tellStaff = (what) => { if (danger === 'none') void alertStaff?.(what); };
+  let noted;
+  const tellStaff = (what) => { if (danger === 'none') noted = alertStaff?.(what); };
   const onOwnWords = (said) => {
     ownWords = said;
     // Too late for the customer, but not for staff.
@@ -122,7 +124,10 @@ export async function askAssistant(handleMessage, { session, text, context, dang
     tellStaff(NOT_ANSWERED);
     if (failure && danger === 'none') failure.passedOn = true;
   }
-  if (failure) throw failure;
+  if (failure) {
+    failure.noted = noted;
+    throw failure;
+  }
   // Someone just warned about this same message is not told twice.
   return danger === 'none' ? withDangerLine(answer) : answer;
 }

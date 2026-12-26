@@ -28,6 +28,8 @@ It talks to real customers, and its operator assistant can run commands on the h
   own words, before the line is added, and the line is never saved in the conversation. Operators and the staff chat get neither.
 - When the assistant fails, takes longer than 40 seconds or gives nothing, `askAssistant` passes the message to staff (`NOT_ANSWERED`).
   The first 5 an hour go in full, from everyone together; the rest are saved in full and gathered, a line each.
+- Every customer message is on the disk before the assistant is asked (`src/open-messages.js`) and crossed off only after the
+  reply went out. What a stop or a crash cuts short goes to staff at the next start, once, and never to the assistant.
 - A WhatsApp message of an unknown kind is answered and passed to staff. Only the kinds listed in `NOT_A_MESSAGE`
   (`src/channels/whatsapp-policy.js`) stay silent, each with its reason.
 - Do not tune the rules on `round3_locked` in `tests/fixtures/danger-messages.json`. To measure a change honestly, have writers who
@@ -36,7 +38,7 @@ It talks to real customers, and its operator assistant can run commands on the h
   This holds for the per-minute limits too. A message past the hourly number of staff notes is always saved, and staff get a line of it.
 - Nothing slow runs before sign-in. The danger check there reads only the first part of the message (`dangerInAppChat` in `src/index.js`).
 - Every customer path to the AI goes through `CustomerLimits` (`src/customer-limits.js`). Danger words are answered and sent to
-  staff before it is asked, and no limit may hold them back. Danger alerts go ahead of all others. Staff are never limited.
+  staff before it is asked, and no limit may hold them back. Danger alerts go ahead of all others, then "please look" notes, then the rest. Staff are never limited.
 - Only a tool call continues the agent loop. Every other finish ends it (`src/finish-text.js`).
 - Customer names, numbers, addresses and messages never go in a log.
 - Customer-facing errors never include internal details.

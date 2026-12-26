@@ -342,7 +342,7 @@ describe('a gathered note past the hourly number', () => {
     const it = staffSide({ minuteMs: 200, limit: 1 });
     const pass = (n, what, text) => it.passToStaff({ channel: 'Telegram', chatId: '5', messageId: String(n), what, text });
     // All at once, so they are still waiting when the flagged one comes.
-    await Promise.all([...Array.from({ length: 62 }, (_, n) => pass(n, PAST_LIMIT, `ordinary ${n}`)), pass(100, POSSIBLE_DANGER, 'El refri muerde.')]);
+    await Promise.all([...Array.from({ length: 62 }, (_, n) => pass(n, PAST_LIMIT, `ordinary ${n} ${'and more words '.repeat(6)}`)), pass(100, POSSIBLE_DANGER, 'El refri muerde.')]);
     const flagged = () => it.notes.findIndex((note) => note.includes('El refri muerde'));
     await until(() => flagged() >= 0 && it.notes.join('\n').includes('ordinary 61'), 'every message');
     assert.ok(flagged() <= 2, `note ${flagged()}: right after the full one and the first line`);

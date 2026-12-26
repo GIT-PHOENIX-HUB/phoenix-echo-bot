@@ -45,6 +45,8 @@ export class IntakeLedger {
     this.records = new Map();
     this.running = new Map();
     this.loading = null;
+    this.unfinished = null; // resolves the messages an earlier run did not finish, see open-messages.js
+    this.earlierOrigins = null; // every message an earlier run made a note of
   }
 
   key(customerId, submissionId) {
@@ -60,13 +62,18 @@ export class IntakeLedger {
   async load() {
     this.loading ??= (async () => {
       const found = new Map();
+      const unfinished = await this.unfinished?.();
       for (const entry of (await this.store?.load()) || []) this.fold(found, entry);
+      this.earlierOrigins ??= new Set([...found.values()].map(({ origin }) => origin).filter(Boolean));
       for (const [key, record] of found) {
         if (!this.records.has(key) && !this.expired(record)) this.records.set(key, record);
       }
       const pending = [...found.keys()]
         .map((key) => this.records.get(key))
         .filter((record) => record && this.needsAlert(record) && !this.running.has(record.key));
+      for (const record of pending) {
+        if (unfinished?.has(record.origin)) record.request = { ...record.request, interrupted: true };
+      }
       if (pending.length > 0) {
         logger.warn('Customer requests from an earlier run still need a staff alert', { count: pending.length });
         this.alerts?.restore(pending.map((record) => this.alertFor(record)));
@@ -118,9 +125,10 @@ export class IntakeLedger {
   /**
    * Take one request. `offer(record)` hands it to the runtime and returns
    * { runtime, receipt }; leave it out for requests that only staff can handle.
+   * `origin` is the customer message it is about, and `receivedAt` when that came, if not now.
    * Resolves { accepted, saved, alerted, reference, receipt, duplicate }.
    */
-  async take({ key, content, request, source }, offer = null) {
+  async take({ key, content, request, source, origin, receivedAt }, offer = null) {
     await this.load();
     const fingerprint = sha(JSON.stringify(content ?? request));
     const running = this.running.get(key);
@@ -137,8 +145,9 @@ export class IntakeLedger {
       key,
       fingerprint,
       reference: referenceFor(key, fingerprint),
-      receivedAt: new Date(this.now()).toISOString(),
+      receivedAt: receivedAt || new Date(this.now()).toISOString(),
       source,
+      origin,
       request,
       runtime: offer ? 'uncertain' : 'none',
       receipt: null,
@@ -160,11 +169,13 @@ export class IntakeLedger {
     delete record.fresh;
     this.remember(record);
     if (!record.saved && !record.alerted && record.runtime !== 'accepted') {
-      const { key, fingerprint, reference, receivedAt, source, request } = record;
+      const { key, fingerprint, reference, receivedAt, source, origin, request } = record;
       record.saved = await this.write({
-        event: 'request', key, fingerprint, reference, receivedAt, source, request,
+        event: 'request', key, fingerprint, reference, receivedAt, source, origin, request,
         runtime: offer ? 'uncertain' : 'none'
       });
+      // A line says the rest is saved. When it is not, staff get all of it.
+      if (this.store && !record.saved && request.summaryOnly) record.request = { ...request, summaryOnly: false };
     }
 
     if (offer && this.needsAlert(record) && (fresh || record.runtime === 'refused')) {
