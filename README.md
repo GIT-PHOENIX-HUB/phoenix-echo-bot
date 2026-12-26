@@ -106,6 +106,7 @@ Environment variables:
 
 - Conversations are append-only JSONL files in:
   - `<workspace>/.phoenix-sessions/<sessionId>.jsonl`
+- Customer requests are kept apart, in `<workspace>/.phoenix-intake/requests.jsonl` (see `runbooks/channels/MINI-APP.md`)
 - Recovery checkpoints are written automatically:
   - `<workspace>/.phoenix-sessions/<sessionId>.checkpoint.json`
 - Recovery endpoints:

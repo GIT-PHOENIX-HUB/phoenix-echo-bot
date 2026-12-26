@@ -38,8 +38,8 @@ git push origin main || echo "Push failed — check SSH key. Continuing with loc
 
 # Step 4: SCP src/ to VPS
 echo "[2/4] Copying src/ to VPS..."
-scp -r src/*.js "${VPS}:${VPS_PATH}/src/"
-scp -r src/channels/*.js "${VPS}:${VPS_PATH}/src/channels/"
+# Every folder: src/index.js needs the matching adapters, contracts and plugins.
+scp -r src/* "${VPS}:${VPS_PATH}/src/"
 echo "      src/ synced."
 
 # Step 5: Install dependencies

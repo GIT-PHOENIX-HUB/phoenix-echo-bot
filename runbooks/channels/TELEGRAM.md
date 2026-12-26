@@ -6,7 +6,7 @@ Customer-facing lane: chat with customers, Mini App sign-in, estimates, scheduli
 ## Current state — REAL adapter
 `src/adapters/telegram-adapter.js` is instantiated by `src/index.js` and uses Telegram Bot API long polling.
 It handles text/voice, registered slash commands that open `channels.telegram.miniAppUrl`, and
-`web_app_data` fallback persistence. The commands use inline buttons, because an app opened from a
+`web_app_data` requests. Photos, files, contacts and locations are saved and sent to staff. The commands use inline buttons, because an app opened from a
 reply-keyboard button gets no signed data and could not submit or chat.
 
 **Everyone is a customer unless listed.** Customers get a short public assistant with no tools and no
@@ -30,9 +30,12 @@ commands on the host. List private chats only: listing a group gives those tools
 
 ## Verify
 - Send the bot a DM → agent replies on the Telegram channel.
-- Launch the Mini App → submit a service request → bot log shows `MiniApp submission received` then the runtime forward. On a 502 the app says so and offers a retry. A launch from a keyboard button set up elsewhere uses `tg.sendData`; the adapter checks it, saves it once to
-  `.phoenix-sessions/miniapp-fallback-<chat>.jsonl` and tells the customer it is saved, not booked. It does **not** reach
-  the runtime, because that launch has no signed data. Staff must act on the note or read that file.
+- Launch the Mini App → submit a service request → bot log shows `MiniApp submission received` then the runtime forward. See MINI-APP.md for what the customer is told. A launch from a keyboard button set up elsewhere uses `tg.sendData`; the
+  adapter checks it, saves it once in `.phoenix-intake/requests.jsonl`, alerts staff and tells the customer it is not booked. It does **not** reach
+  the runtime, because that launch has no signed data.
+- Send a photo, a shared contact and a photo with a caption → each gets a reply, and staff get an alert with a copy of the photo.
+  With staff alerts off, the reply asks the customer to call.
+- Danger words (smoke, fire, shock, downed line, gas smell) get the 911 message before anything else.
 - `curl -s localhost:18790/health` (bot up) and `curl -s localhost:9120/healthz` (runtime up).
 ## Disable / rollback
 Set `channels.telegram.enabled` to `false` and restart to stop polling. Mini App HTTP routes have their own

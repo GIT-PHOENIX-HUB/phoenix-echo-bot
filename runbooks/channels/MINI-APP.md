@@ -9,11 +9,22 @@ The integration layer between the Telegram Mini App (`phoenix-electric-miniapp`)
 - `POST /api/miniapp/submit` sends `service_request`, `generator_lead` and `maintenance_request` to the
   runtime's `/v1/intake/*`.
   - Bad details: 400 with a message for each field in `data.fields`. Nothing is forwarded.
-  - Same `submissionId` again: the first receipt comes back with `duplicate: true`, for 24 hours and
+  - The whole request is saved on the bot first, then offered to the runtime.
+  - **Today the runtime's three form routes are placeholders.** They answer 200 with `_scaffold: true` and
+    store nothing. The bot counts a request as received only when the answer is live and has a receipt number.
+  - Anything else (a placeholder, an error, a timeout) means the bot keeps the request and alerts staff.
+
+| What happened | Answer | What the customer sees |
+|---|---|---|
+| The runtime took it and gave a receipt | 200, `received: true`, `receipt` | Request Received, with the runtime's number |
+| Saved here and a staff alert was delivered | 200, `received: false`, `saved: true`, `alerted: true`, `reference` | Request Saved, our staff were alerted, not booked |
+| Saved here, but no alert got through | 503, `saved: true`, `alerted: false`, `reference` | Please call us now |
+| Could not be saved | 503, `saved: false` | Please call us |
+
+  - Same `submissionId` again: the first answer comes back with `duplicate: true`, for 24 hours and
     across restarts. The same ID with different details gets 409.
-  - Runtime down or slower than `runtime.timeoutMs`: 502. The app offers a retry with the same ID.
-    `Idempotency-Key` is sent too, but **whether the runtime uses it is not known here**. If it does not,
-    a request it accepted after the timeout can be stored twice.
+  - The runtime does not read `Idempotency-Key`. After a timeout it may have the request, so the bot never
+    offers that one again. The staff note then says to check before creating a second job.
 - `POST /api/miniapp/chat` answers a question. The assistant has no tools and does not see the workspace
   notes. Each Telegram user has their own conversations. Failures return 502, never internal wording.
 - Both need a real Telegram signature less than an hour old. The gateway token does not open
@@ -22,16 +33,21 @@ The integration layer between the Telegram Mini App (`phoenix-electric-miniapp`)
 
 `src/channels/mini-app.js` is not used.
 
-## Details the runtime cannot store
-Runtime intake has no field for maintenance notes, the preferred day, the circuits a customer picked or
-a map location sent along with an address. They are kept on the bot host in
-`.phoenix-sessions/miniapp-intake.jsonl` and included in the staff note below. **With the staff note off,
-someone has to read that file, or those details are missed.** The file holds customer information.
+## Saved requests
+`<workspace>/.phoenix-intake/requests.jsonl` holds every request in full: name, phone, address, problem, times
+and reference number, plus Telegram and WhatsApp messages the assistant could not read. It holds customer
+information. Only the account that runs the bot can open it. Each request is one line with
+`"event":"request"`. A later line with the same `key` and `"event":"alerted"` means staff were told.
 
-## Staff note
-Set `channels.miniApp.notifyChatId` to send each accepted request to one Telegram chat. It is off by
-default, needs Telegram enabled, and is not sent for repeats. Check first whether the runtime already
-notifies staff, or they will hear twice.
+## Staff alerts
+Set `channels.miniApp.notifyChatId` to the Telegram chat that should get customer requests. Telegram must be
+on, and the bot must be a member of that chat. **Blank means off, and then customers are asked to call.**
+
+- Startup: the log says `STAFF ALERTS ARE NOT WORKING` with the reason, and the banner says so too.
+- A failed alert is retried until it is delivered, also after a restart.
+- Undelivered count: `staffAlerts` in `/health` (counts only) and in `/api/channels/status` (with the reason).
+- Everyone in that chat sees customer names, numbers and addresses, so keep it to staff.
+- Turning alerts on also sends every saved request that nobody was told about.
 
 ## Config (names only)
 - `runtime.baseUrl` / env `PHOENIX_RUNTIME_URL`: runtime intake target
@@ -39,21 +55,23 @@ notifies staff, or they will hear twice.
 - `runtime.timeoutMs` / env `PHOENIX_RUNTIME_TIMEOUT_MS`: positive upstream timeout
 - `channels.miniApp.enabled` / env `PHOENIX_MINIAPP_ENABLED`: default false
 - `channels.miniApp.allowedOrigin` / env `PHOENIX_MINIAPP_ALLOWED_ORIGIN`: blank means same origin only
-- `channels.miniApp.notifyChatId` / env `PHOENIX_MINIAPP_NOTIFY_CHAT_ID`: blank means off
+- `channels.miniApp.notifyChatId` / env `PHOENIX_MINIAPP_NOTIFY_CHAT_ID`: blank means off, see Staff alerts
 - `channels.telegram.botToken`: also needed here, to check customer signatures
 - `channels.telegram.miniAppUrl` / env `PHOENIX_TELEGRAM_MINIAPP_URL`
 
 ## Enable
-1. Set the bot token, runtime address and `PHOENIX_MINIAPP_ENABLED=true` on the host.
-2. Restart the bot. The log says `Mini App routes enabled`.
+1. Set the bot token, runtime address, staff chat and `PHOENIX_MINIAPP_ENABLED=true` on the host.
+   Set the **same** `PHOENIX_TELEGRAM_BOT_TOKEN` on the runtime. Without it the runtime refuses every request.
+2. Restart the bot. The log says `Mini App routes enabled` and `Staff alerts are on`.
 3. Do the checks below before sending customers to it.
 
 ## Verify
 - `npm test` runs the whole path against stand-ins.
 - Unsigned request: `curl -s -X POST localhost:18790/api/miniapp/submit -H 'Content-Type: application/json' -d '{"type":"service_request"}'` → 401 without valid Telegram init data.
-- From the real app: send one test request. Expect a receipt on screen and the record in the runtime.
+- From the real app: send one test request. Until the runtime stores requests, expect Request Saved with a `PE-`
+  number on screen, and a staff note with the same number.
 - Send one with a bad phone number: the app points at the phone field.
-- Stop the runtime and send one: the app says it was not sent and offers a retry.
+- Stop the runtime and send one: the result is the same, and the staff note says where the request is.
 
 ## Disable / rollback
 Set `channels.miniApp.enabled` or `PHOENIX_MINIAPP_ENABLED` to `false` and restart. The bot logs

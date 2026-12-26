@@ -15,7 +15,10 @@ It talks to real customers, and its operator assistant can run commands on the h
   `src/index.js` decides this; `src/channel-handlers.js` sets it. Unknown chats are customers.
 - `src/customer-prompt.js` holds only facts already public in the mini app.
 - A customer route needs a real, fresh Telegram signature (`src/http-auth.js`).
-- Never tell a customer something was received unless the runtime accepted it, or it was saved.
+- Never tell a customer something was received unless the runtime gave a live answer with a receipt
+  (`isLiveAcceptance`). "Saved" needs both a saved record and a delivered staff alert. Otherwise: please call.
+- Danger words always get the 911 message first (`src/emergency.js`). The mini app's `app.js` holds the same patterns.
+- Customer names, numbers, addresses and messages never go in a log.
 - Customer-facing errors never include internal details.
 
 ## Working here
