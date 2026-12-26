@@ -57,6 +57,9 @@ the same person there is counted separately; only the ceiling for everyone spans
 - **Two levels of danger** (`src/danger-rules.js`). *Certain*: the full 911 message, and an urgent alert headed
   "POSSIBLE EMERGENCY: call now". *Possible*: the 911 line before the normal answer, and an ordinary staff copy headed
   "PLEASE LOOK: this may be about danger". Neither is held back by any limit above.
+- **Every AI answer to a customer carries the short 911 line**, unless the person was just warned about that message. When the
+  AI itself says someone may be in danger and the word rules did not, staff get the same "PLEASE LOOK" copy
+  (`src/customer-answer.js`). Operators and the staff chat see answers as they are.
 - One chat gets 30 full staff notes an hour. Past that every message is still saved in full on the bot, and staff get one
   line of each in a note that gathers them, with the reference to look it up. Certain danger always goes in full.
 - A Telegram message edited to say danger is handled as a new message. Other edits are left alone.

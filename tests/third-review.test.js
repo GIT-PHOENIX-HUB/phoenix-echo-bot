@@ -65,7 +65,7 @@ describe('two levels of danger', () => {
 
   test('an ordinary message gets neither', async () => {
     const { staff, replies, send } = telegram();
-    assert.equal(await send('I live on Smoky Hill Rd and need two outlets added'), 'the answer');
+    assert.equal(await send('I live on Smoky Hill Rd and need two outlets added'), `the answer\n\n${DANGER_LINE}`);
     assert.deepEqual(replies, []);
     assert.deepEqual(staff, []);
   });

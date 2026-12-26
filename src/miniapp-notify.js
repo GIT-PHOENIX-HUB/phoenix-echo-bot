@@ -5,7 +5,7 @@
  * text on purpose: customer input is never parsed as Telegram markup.
  */
 
-import { dangerLevelOfAll } from './emergency.js';
+import { dangerLevelOfAll, POSSIBLE_DANGER } from './emergency.js';
 import { submissionKind } from './miniapp-validate.js';
 
 const CATEGORIES = {
@@ -148,7 +148,9 @@ export function formatStaffNote(record) {
   const data = record.request;
   const lines = [];
   if (data.summaryOnly) return formatStaffNotes([record]);
-  const danger = requestDanger(data);
+  const found = requestDanger(data);
+  // The assistant may have seen danger in words the rules do not know.
+  const danger = found === 'none' && data.what === POSSIBLE_DANGER ? 'possible' : found;
   if (HEADINGS[danger]) lines.push(HEADINGS[danger]);
   // Who to call and the receipt come first, so a long note can never push them out.
   if (record.reference) lines.push(`Reference: ${record.reference}`);

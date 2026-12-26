@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler } from '../src/channel-handlers.js';
+import { DANGER_LINE } from '../src/emergency.js';
 import { formatStaffNote } from '../src/miniapp-notify.js';
 import { validateMiniAppSubmission } from '../src/miniapp-validate.js';
 
@@ -20,7 +21,7 @@ test('a Telegram message gets exactly one reply', async () => {
   const bot = new FakeBot();
   new TelegramAdapter({ botToken: 'test' }, createTelegramMessageHandler(async () => 'one answer', {}), { bot });
   await say(bot, 5, 'hello');
-  assert.deepEqual(bot.sent.map((m) => m.text), ['one answer']);
+  assert.deepEqual(bot.sent.map((m) => m.text), [`one answer\n\n${DANGER_LINE}`]);
 });
 
 test('Telegram and WhatsApp strangers are customers; only listed chats are operators', async () => {

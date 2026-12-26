@@ -28,5 +28,8 @@ export function dangerLevelOfAll(value) {
   return level;
 }
 
+// On a staff copy: the word rules, or the assistant, saw something that may be danger.
+export const POSSIBLE_DANGER = 'possible danger, please look';
+
 /** What goes in front of an answer: the full message, the short line, or nothing. */
 export const warningFor = (level) => ({ certain: SAFETY_FIRST, possible: IF_NOW })[level] || '';

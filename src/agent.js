@@ -113,8 +113,9 @@ export class AgentRunner {
   /**
    * Run the agent loop
    * @param {Array} messages - Conversation history
-   * @returns {{text:string, generatedTurns:Array<{role:string, content:any}>, stopReason:string,
+   * @returns {{text:string, said?:string, generatedTurns:Array<{role:string, content:any}>, stopReason:string,
    *   usage:{calls:number, inputTokens:number, outputTokens:number}}}
+   *   `said` is the model's own words, before a cut-off or declined answer is replaced.
    */
   async run(messages, context = {}) {
     let iteration = 0;
@@ -159,7 +160,7 @@ export class AgentRunner {
         const said = content.filter((block) => block.type === 'text').map((block) => block.text).join('');
         const text = this.finishText(response.stop_reason, said);
         generatedTurns.push({ role: 'assistant', content: [{ type: 'text', text }] });
-        return { text, generatedTurns, stopReason: response.stop_reason, usage };
+        return { text, said, generatedTurns, stopReason: response.stop_reason, usage };
       }
 
       // Add assistant message with tool_use blocks

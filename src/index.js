@@ -248,6 +248,7 @@ const customerLimits = new CustomerLimits({
 });
 // Read each time: someone taken off the operator list in the config file loses access at once.
 const channelSettings = (name) => () => config.channels?.[name] || {};
+const isTelegramStaff = (id) => String(id) === staffChatId() || isOperatorChat(id, channelSettings('telegram')().operatorChatIds);
 const mediaHandlerFor = (name) => createMediaHandler({
   passToStaff,
   staffChatId,
@@ -329,7 +330,8 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       ),
       whisperApiKey: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey,
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
-    }, createTelegramMessageHandler(handleMessage, channelSettings('telegram'), { passToStaff, limits: customerLimits }), {
+    }, createTelegramMessageHandler(handleMessage, channelSettings('telegram'), { passToStaff, limits: customerLimits, staffChatId }), {
+      isStaff: isTelegramStaff,
       mediaHandler: mediaHandlerFor('telegram'),
       // Without a key nothing is transcribed or paid for, so nothing is counted.
       claimVoice: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey
@@ -540,6 +542,7 @@ if (miniAppConfig.enabled) {
     runtime: () => config.runtime,
     passToStaff,
     limits: customerLimits,
+    isStaff: isTelegramStaff,
     chatPerMinute: () => config.channels?.miniApp?.chatPerMinute,
     miniApp: () => config.channels?.miniApp || miniAppConfig
   });
@@ -1432,6 +1435,8 @@ async function handleMessage(sessionId, userMessage, context = {}) {
 
     const result = await agent.run(isCustomer ? recentCustomerHistory(history) : history, { requestId });
     const response = typeof result === 'string' ? result : String(result?.text || '');
+    // First, so danger the assistant raised reaches staff even if saving fails below.
+    context.onOwnWords?.(result.said ?? response);
     const generatedTurns =
       typeof result === 'object' && Array.isArray(result?.generatedTurns) && result.generatedTurns.length > 0
         ? result.generatedTurns

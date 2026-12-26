@@ -40,6 +40,9 @@ export function splitForTelegram(text) {
     const room = rest.slice(0, MESSAGE_MAX);
     let end = Math.max(room.lastIndexOf('\n'), room.lastIndexOf(' '));
     if (end < MESSAGE_MAX / 2) end = MESSAGE_MAX;
+    // Never cut the 911 line in two.
+    const line = rest.indexOf(DANGER_LINE);
+    if (line > 0 && line < end && end < line + DANGER_LINE.length) end = line;
     // Never cut an emoji in half.
     if (/[\uD800-\uDBFF]/.test(rest[end - 1])) end -= 1;
     parts.push(rest.slice(0, end));
@@ -97,6 +100,7 @@ export class TelegramAdapter {
     this.webAppDataHandler = options.webAppDataHandler || null;
     this.mediaHandler = options.mediaHandler || null;
     this.claimVoice = options.claimVoice || null;
+    this.isStaff = options.isStaff || (() => false);
     this.bot = null;
     this.ready = false;
 
@@ -128,7 +132,8 @@ export class TelegramAdapter {
           const handled = await handleTelegramCommand(
             this.bot,
             msg,
-            String(this.config.miniAppUrl || '').trim()
+            String(this.config.miniAppUrl || '').trim(),
+            !this.isStaff(msg.chat.id) && !this.isStaff(msg.from?.id)
           );
           if (handled) {
             return;

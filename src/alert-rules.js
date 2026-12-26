@@ -5,9 +5,10 @@
  */
 import { isEmergencyRequest } from './miniapp-notify.js';
 
+export { POSSIBLE_DANGER } from './emergency.js';
+
 export const DANGER_WORDS = 'emergency words';
 export const PAST_LIMIT = 'message past the limit';
-export const POSSIBLE_DANGER = 'possible danger, please look';
 
 /**
  * - danger: goes ahead of everything else.

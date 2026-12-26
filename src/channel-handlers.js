@@ -8,6 +8,7 @@
 
 import { DANGER_WORDS, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
 import { DANGER_LINE, dangerLevelOfAll, warningFor } from './emergency.js';
+import { askAssistant } from './customer-answer.js';
 import { OFFICE_PHONE } from './office.js';
 import { normalizeWhatsAppGroupIds as normalizeIdList } from './channels/whatsapp-policy.js';
 
@@ -23,6 +24,9 @@ function audienceFor(chatId, operatorChatIds) {
 export function isOperatorChat(chatId, operatorChatIds) {
   return audienceFor(chatId, operatorChatIds) === 'operator';
 }
+
+/** An operator is one in any chat, a group too. Their answers never get the added 911 line. */
+const isOperatorPerson = (ids, config) => ids.some((id) => isOperatorChat(id, operatorsIn(config)));
 
 const STAFF_NOTE = { certain: DANGER_WORDS, possible: POSSIBLE_DANGER };
 
@@ -65,7 +69,7 @@ function sessionFor(channel, audience, chatId, person) {
  * `config` is the channel's settings, or a function that gives the current ones.
  * The Telegram adapter sends whatever this returns, so this must not reply itself.
  */
-export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff, limits } = {}) {
+export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff, limits, staffChatId = () => '' } = {}) {
   return async (message) => {
     const audience = audienceFor(message.chatId, operatorsIn(config));
     // In a private chat Telegram uses the same number for the chat and the person.
@@ -75,18 +79,26 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
       name: message.fromName, username: message.username, text: message.text
     });
     const danger = await warnOfDanger(audience, message.text, message.reply, alertStaff);
+    const ids = [message.chatId, message.userId];
     const { allow, notice } = await customerMayAsk(limits, audience, danger, {
-      channel: 'telegram', person: message.userId || message.chatId, ids: [message.chatId, message.userId],
+      channel: 'telegram', person: message.userId || message.chatId, ids,
       text: message.text, alreadyCounted: message.alreadyCounted
     }, () => alertStaff(PAST_LIMIT));
     if (!allow) return notice;
-    return handleMessage(sessionFor('telegram', audience, message.chatId, person), message.text, {
-      source: 'telegram',
-      channel: 'telegram',
-      audience,
-      from: message.fromName,
-      chatId: message.chatId,
-      messageType: message.messageType
+    return askAssistant(handleMessage, {
+      session: sessionFor('telegram', audience, message.chatId, person),
+      text: message.text,
+      context: {
+        source: 'telegram',
+        channel: 'telegram',
+        audience,
+        from: message.fromName,
+        chatId: message.chatId,
+        messageType: message.messageType
+      },
+      danger,
+      alertStaff,
+      isStaff: String(message.chatId) === staffChatId() || isOperatorPerson(ids, config)
     });
   };
 }
@@ -107,11 +119,13 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
       if (answer && message.reply) await message.reply(answer);
       return answer;
     }
-    const danger = await warnOfDanger(audience, message.body, message.reply, (what) => passToStaff?.({ ...forStaff, what }));
+    const alertStaff = (what) => passToStaff?.({ ...forStaff, what });
+    const danger = await warnOfDanger(audience, message.body, message.reply, alertStaff);
+    const ids = [message.chatId, message.from, `${message.from}@c.us`];
     const { allow, notice } = await customerMayAsk(limits, audience, danger, {
       channel: 'whatsapp', person: message.from || message.chatId,
-      ids: [message.chatId, message.from, `${message.from}@c.us`], text: message.body
-    }, () => passToStaff?.({ ...forStaff, what: PAST_LIMIT }));
+      ids, text: message.body
+    }, () => alertStaff(PAST_LIMIT));
     if (!allow) {
       if (notice && message.reply) await message.reply(notice);
       return notice;
@@ -119,13 +133,20 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
     let response;
     try {
       const person = message.isGroup ? message.from : '';
-      response = await handleMessage(sessionFor('whatsapp', audience, message.chatId, person), message.body, {
-        source: 'whatsapp',
-        channel: 'whatsapp',
-        audience,
-        from: message.fromName,
-        chatId: message.chatId,
-        isGroup: message.isGroup
+      response = await askAssistant(handleMessage, {
+        session: sessionFor('whatsapp', audience, message.chatId, person),
+        text: message.body,
+        context: {
+          source: 'whatsapp',
+          channel: 'whatsapp',
+          audience,
+          from: message.fromName,
+          chatId: message.chatId,
+          isGroup: message.isGroup
+        },
+        danger,
+        alertStaff,
+        isStaff: isOperatorPerson(ids, config)
       });
     } catch (error) {
       if (message.reply) {

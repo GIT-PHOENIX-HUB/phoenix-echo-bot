@@ -1,3 +1,4 @@
+import { withDangerLine } from '../customer-answer.js';
 import { DANGER_LINE } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
 
@@ -80,7 +81,7 @@ function commandPayload(command, firstName, miniAppUrl) {
   };
 }
 
-export async function handleTelegramCommand(bot, message, miniAppUrl) {
+export async function handleTelegramCommand(bot, message, miniAppUrl, forCustomer = true) {
   const command = commandName(message?.text);
   if (!COMMANDS.has(command)) {
     return false;
@@ -92,6 +93,7 @@ export async function handleTelegramCommand(bot, message, miniAppUrl) {
   }
 
   const payload = commandPayload(command, message?.from?.first_name, miniAppUrl);
-  await bot.sendMessage(chatId, payload.text, payload.options);
+  // Words after a command never reach the assistant, so the 911 line is on the menu itself.
+  await bot.sendMessage(chatId, forCustomer ? withDangerLine(payload.text) : payload.text, payload.options);
   return true;
 }

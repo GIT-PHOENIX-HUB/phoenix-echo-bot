@@ -9,7 +9,7 @@ import { createTelegramMessageHandler, createWhatsAppMessageHandler } from '../s
 import { loadConfig } from '../src/config.js';
 import { CustomerLimits, REPEAT_NOTICE } from '../src/customer-limits.js';
 import { createStaffDesk } from '../src/customer-messages.js';
-import { looksLikeEmergency } from '../src/emergency.js';
+import { DANGER_LINE, looksLikeEmergency } from '../src/emergency.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
 import { formatStaffNote } from '../src/miniapp-notify.js';
 import { signInitData, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
@@ -145,7 +145,7 @@ describe('who and what is limited', () => {
     limits.isStaff = ({ ids }) => ids.some((id) => [...operatorChatIds, staffChatId].includes(String(id)));
     const asked = [];
     const alerts = [];
-    const deps = { limits, passToStaff: async (message) => { alerts.push(message); return { ok: true }; } };
+    const deps = { limits, staffChatId: () => staffChatId, passToStaff: async (message) => { alerts.push(message); return { ok: true }; } };
     const answer = async (_session, text) => { asked.push(text); return 'answer'; };
     const telegram = createTelegramMessageHandler(answer, { operatorChatIds }, deps);
     const whatsapp = createWhatsAppMessageHandler(answer, { operatorChatIds }, deps);
@@ -166,7 +166,7 @@ describe('who and what is limited', () => {
     test(`${channel}: one full notice, then the 911 line, all passed to staff, no AI call`, async () => {
       const it = await reach({ perPersonPerHour: 1 });
       const send = it[channel];
-      assert.deepEqual(await send('7@c.us', 'hi'), ['answer']);
+      assert.deepEqual(await send('7@c.us', 'hi'), [`answer\n\n${DANGER_LINE}`]);
       const [notice, ...rest] = await send('7@c.us', 'hi');
       assert.match(notice, /441-7499/);
       assert.equal(rest.length, 0);
@@ -205,7 +205,7 @@ describe('who and what is limited', () => {
       assert.deepEqual(await it.viaTelegram('99', 'hi', '1234'), ['answer'], 'the staff chat');
       assert.deepEqual(await it.viaTelegram('-5', 'hi', '42'), ['answer'], 'an operator in another chat');
     }
-    assert.deepEqual(await it.viaTelegram('7', 'hi'), ['answer'], 'the ceiling is still free for a customer');
+    assert.deepEqual(await it.viaTelegram('7', 'hi'), [`answer\n\n${DANGER_LINE}`], 'the ceiling is still free for a customer');
     assert.match((await it.viaTelegram('8', 'hi'))[0], /441-7499/);
     assert.deepEqual(await it.viaTelegram('42', 'hi'), ['answer'], 'also after customers hit the ceiling');
   });
@@ -215,7 +215,7 @@ describe('who and what is limited', () => {
     await it.viaWhatsApp('111@c.us', 'hi');
     await it.viaWhatsApp('team@g.us', 'hi', '111', true);
     assert.match((await it.viaWhatsApp('team@g.us', 'hi', '111', true))[0], /441-7499/);
-    assert.deepEqual(await it.viaWhatsApp('team@g.us', 'hi', '222', true), ['answer']);
+    assert.deepEqual(await it.viaWhatsApp('team@g.us', 'hi', '222', true), [`answer\n\n${DANGER_LINE}`]);
   });
 
   test('danger and unheard voice messages reach staff after the hourly limit on alerts', async () => {

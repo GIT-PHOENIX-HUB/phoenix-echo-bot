@@ -23,6 +23,9 @@ It talks to real customers, and its operator assistant can run commands on the h
   staff copy marked "please look". Four design rules are at the top of the rules file. The one that matters most: a way of talking
   ("last year", "to prevent", "never") may lower a danger sign that has a thing or person beside it to `possible`, and never to nothing.
   Only a named thing (a product, street or surname containing the word) may erase a sign, and only its own word.
+- Every AI answer to a customer goes through `askAssistant` (`src/customer-answer.js`). It adds `DANGER_LINE` when the answer has
+  none, and copies staff ("please look") when the assistant raised danger the rules missed. That is decided on the assistant's
+  own words, before the line is added, and the line is never saved in the conversation. Operators and the staff chat get neither.
 - Do not tune the rules on `round3_locked` in `tests/fixtures/danger-messages.json`. To measure a change honestly, have writers who
   have not seen the rules write a new set, lock it away, freeze the rules, and look once.
 - Past a message limit nobody gets silence: a short 911 line every time, and staff get the message (`src/alert-rules.js` says how alerts are gathered).
