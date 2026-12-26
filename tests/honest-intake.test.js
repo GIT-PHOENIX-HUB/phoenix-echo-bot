@@ -345,7 +345,8 @@ describe('the running gateway with the runtime as it is today', () => {
       const sent = await telegram.waitForSent(2);
       const reply = sent.find((m) => m.chat_id === String(chat));
       const note = sent.find((m) => m.chat_id === '99');
-      assert.match(reply.text, /call 911 first/);
+      assert.match(reply.text, /call 911/);
+      assert.match(reply.text, /llame (primero )?al 911/);
       assert.match(reply.text, /saved your .* and alerted our staff/);
       assert.match(note.text, expected);
     }

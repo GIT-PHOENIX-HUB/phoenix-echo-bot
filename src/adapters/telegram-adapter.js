@@ -7,7 +7,7 @@
 
 import TelegramBot from 'node-telegram-bot-api';
 import { getDefaultLogger } from '../logger.js';
-import { SAFETY_FIRST, looksLikeEmergency } from '../emergency.js';
+import { DANGER_LINE, SAFETY_FIRST, looksLikeEmergency } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
 import { handleTelegramCommand } from './telegram-commands.js';
 
@@ -123,7 +123,8 @@ export class TelegramAdapter {
           return;
         }
         // '/service my panel is on fire' needs the warning, not a menu.
-        if (msg.text?.startsWith('/') && !looksLikeEmergency(msg.text)) {
+        // A plain '/help' is the menu.
+        if (msg.text?.startsWith('/') && !looksLikeEmergency(msg.text.replace(/^\/\S+/, ''))) {
           const handled = await handleTelegramCommand(
             this.bot,
             msg,
@@ -146,7 +147,7 @@ export class TelegramAdapter {
         logger.error('Telegram message error', { chatId: msg.chat.id, error: error.message });
         try {
           const danger = looksLikeEmergency([msg.text, msg.caption, msg.web_app_data?.data].join('\n'));
-          await this.bot.sendMessage(msg.chat.id, `${danger ? `${SAFETY_FIRST}\n\n` : ''}Sorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
+          await this.bot.sendMessage(msg.chat.id, `${danger ? SAFETY_FIRST : DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
         } catch (e) { /* best effort */ }
       }
     });
@@ -237,7 +238,8 @@ export class TelegramAdapter {
     const duration = type === 'audio' ? msg.audio.duration : msg.voice.duration;
 
     logger.info('Voice message received', { chatId, type, duration });
-    await this.bot.sendChatAction(chatId, 'typing');
+    // Only for show. Not waited for: refused or stuck, it must never cost us the message.
+    void Promise.resolve().then(() => this.bot.sendChatAction(chatId, 'typing')).catch(() => {});
 
     try {
       // 1. Get file path from Telegram

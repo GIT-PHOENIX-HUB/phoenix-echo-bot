@@ -2,6 +2,9 @@
  * Phoenix Echo Gateway - gets customer requests in front of a person
  *
  * Keeps trying until each alert is delivered, and counts the ones that are not.
+ * Danger goes first: it never waits for other alerts, they wait for it, and it is tried
+ * again within seconds. Telegram takes about 20 messages a minute into one group, so other
+ * alerts are held to fewer than that and there is always room for danger.
  * Logs carry the reference number only, never customer details.
  */
 
@@ -12,25 +15,39 @@ const logger = getDefaultLogger();
 // seconds, and one alert can be three calls. So a retry never overlaps the try before it.
 const SEND_TIMEOUT_MS = 140_000;
 const RETRY_MS = [500, 1500, 5000, 30_000, 120_000, 600_000];
+// Danger does not wait that long for an answer. A second copy is better than a late one.
+const DANGER_TIMEOUT_MS = 10_000;
+const DANGER_RETRY_MS = [500, 1000, 2000, 3000, ...Array(24).fill(5000), 30_000];
+const ALERTS_PER_MINUTE = 14;
+const NOTE_SIZE = 3500; // Telegram takes 4096 characters
 
 export class StaffAlerts {
   /**
    * @param {object} options
-   * @param {(alert: object) => Promise<void>} options.send
+   * @param {(alert: object, others: object[]) => Promise<void>} options.send sends one note. `others` go in the same note.
    * @param {() => (string|null)} options.problem why alerts cannot work right now, or null
+   * @param {() => number} options.perMinute Telegram messages a minute for alerts that are not about danger
    */
-  constructor({ send, problem = () => null, retryMs = RETRY_MS, waitMs = 4000, sendTimeoutMs = SEND_TIMEOUT_MS, spacingMs = 1100 }) {
-    Object.assign(this, { send, problem, retryMs, waitMs, sendTimeoutMs, spacingMs });
+  constructor({
+    send, problem = () => null, perMinute = () => ALERTS_PER_MINUTE, retryMs = RETRY_MS, dangerRetryMs = DANGER_RETRY_MS,
+    waitMs = 4000, sendTimeoutMs = SEND_TIMEOUT_MS, dangerTimeoutMs = DANGER_TIMEOUT_MS, minuteMs = 60_000
+  }) {
+    Object.assign(this, { send, problem, perMinute, retryMs, dangerRetryMs, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
     this.waiting = new Map();
+    this.sentAt = []; // when each Telegram message of the last minute was started
+    this.groups = new Map(); // group -> when its last notes were started
+    this.pausedUntil = 0; // Telegram said to slow down. Danger does not wait for this.
+    this.timer = null;
     this.lastError = null;
   }
 
   /**
-   * Send an alert: { id, reference, since, onDelivered }. Resolves true once it is
-   * delivered, or false after `waitMs`; it stays queued and is retried either way.
+   * Send an alert: { id, reference, since, onDelivered } plus what alertRules() says about it.
+   * Resolves true once it is delivered, or false after `waitMs`; it stays queued and is retried either way.
    */
   async deliver(alert) {
-    const entry = this.enqueue(alert, 0);
+    const entry = this.enqueue(alert);
+    this.pump();
     if (this.problem()) return false;
     let timer;
     const tooLong = new Promise((resolve) => { timer = setTimeout(resolve, this.waitMs, false); });
@@ -41,66 +58,145 @@ export class StaffAlerts {
     }
   }
 
-  /** Queue what an earlier run could not deliver, spaced out for Telegram's limits. */
+  /** Queue what an earlier run could not deliver. */
   restore(alerts) {
-    alerts.forEach((alert, index) => this.enqueue(alert, index * this.spacingMs));
+    for (const alert of alerts) this.enqueue(alert);
+    this.pump();
   }
 
-  enqueue(alert, delayMs) {
+  enqueue(alert) {
     let entry = this.waiting.get(alert.id);
     if (!entry) {
-      entry = { alert, attempts: 0, sending: false, timer: null };
+      entry = { alert, attempts: 0, sending: false };
       entry.delivered = new Promise((resolve) => { entry.finish = resolve; });
       this.waiting.set(alert.id, entry);
     }
-    if (!entry.sending) this.schedule(entry, delayMs);
+    entry.readyAt = 0;
     return entry;
   }
 
-  schedule(entry, delayMs) {
-    clearTimeout(entry.timer);
-    if (delayMs === 0) {
-      entry.timer = null;
-      void this.attempt(entry);
-      return;
+  /** Start every send that may go now, and come back when the next one may. */
+  pump() {
+    clearTimeout(this.timer);
+    const now = Date.now();
+    this.sentAt = this.sentAt.filter((at) => now - at < this.minuteMs);
+    for (const [group, times] of this.groups) {
+      if (now - times.at(-1) >= this.minuteMs) this.groups.delete(group);
     }
-    entry.timer = setTimeout(() => void this.attempt(entry), delayMs);
-    entry.timer.unref?.();
+    let next = Infinity;
+    const start = (entry) => {
+      if (entry.sending) return true;
+      const at = Math.max(entry.readyAt, this.groupOpensAt(entry.alert, now));
+      if (at > now) {
+        next = Math.min(next, at);
+        return false;
+      }
+      void this.attempt(this.gather(entry, now), now);
+      return true;
+    };
+
+    const entries = [...this.waiting.values()];
+    let holding = false;
+    for (const entry of entries.filter(({ alert }) => alert.danger)) {
+      const started = start(entry);
+      // Others wait while danger is on its way, but not forever for one that can never arrive.
+      if ((started || entry.attempts > 0) && entry.attempts < this.dangerRetryMs.length) holding = true;
+    }
+    if (!holding) {
+      for (const entry of entries.filter(({ alert, sending }) => !alert.danger && !sending)) {
+        if (entry.sending) continue; // it went along with the one before
+        const limit = this.perMinute();
+        const cost = Math.min(entry.alert.cost || 1, limit);
+        const over = this.sentAt.length + cost - limit;
+        const opensAt = Math.max(this.pausedUntil, over > 0 ? this.sentAt[over - 1] + this.minuteMs : 0);
+        if (opensAt > now) {
+          next = Math.min(next, opensAt);
+          break;
+        }
+        start(entry);
+      }
+    }
+    if (next < Infinity) {
+      this.timer = setTimeout(() => this.pump(), Math.max(1, next - now));
+      this.timer.unref?.();
+    }
   }
 
-  async attempt(entry) {
-    entry.sending = true;
+  groupOpensAt({ group, burst, gap }, now) {
+    const times = (this.groups.get(group) || []).filter((at) => now - at < this.minuteMs);
+    return !group || times.length < burst ? 0 : times.at(-1) + gap * this.minuteMs;
+  }
+
+  /** The alerts that share this one's note: each person in turn, as many as fit. */
+  gather(entry, now) {
+    const { group } = entry.alert;
+    if (!group) return [entry];
+    const turns = new Map();
+    const ready = [...this.waiting.values()]
+      .filter((other) => other.alert.group === group && !other.sending && other.readyAt <= now)
+      .map((other) => {
+        const turn = turns.get(other.alert.person) || 0;
+        turns.set(other.alert.person, turn + 1);
+        return { other, turn };
+      })
+      .sort((a, b) => a.turn - b.turn);
+    const batch = [];
+    let size = 0;
+    for (const { other } of ready) {
+      size += other.alert.size || 0;
+      if (batch.length > 0 && size > NOTE_SIZE) break;
+      batch.push(other);
+    }
+    return batch;
+  }
+
+  async attempt(batch, now) {
+    const [{ alert }] = batch;
+    for (const entry of batch) entry.sending = true;
+    for (let part = 0; part < (alert.cost || 1); part += 1) this.sentAt.push(now);
+    if (alert.group) this.groups.set(alert.group, [...(this.groups.get(alert.group) || []), now]);
     let timer;
     try {
       const problem = this.problem();
       if (problem) throw new Error(problem);
       // If a slow send succeeds after the timeout it still counts, so it is not repeated.
-      const sent = Promise.resolve(this.send(entry.alert)).then(() => this.complete(entry));
+      const sent = Promise.resolve(this.send(alert, batch.slice(1).map((entry) => entry.alert)))
+        .then(() => Promise.all(batch.map((entry) => this.complete(entry))));
       const tooLong = new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('Staff alert timed out')), this.sendTimeoutMs);
+        timer = setTimeout(() => reject(new Error('Staff alert timed out')), alert.danger ? this.dangerTimeoutMs : this.sendTimeoutMs);
       });
       await Promise.race([sent, tooLong]);
     } catch (error) {
-      entry.attempts += 1;
-      this.lastError = String(error.message).slice(0, 200);
-      logger.error('STAFF ALERT NOT DELIVERED, will retry', {
-        reference: entry.alert.reference,
-        attempts: entry.attempts,
-        undelivered: this.waiting.size,
-        error: this.lastError
-      });
-      if (this.waiting.get(entry.alert.id) === entry) {
-        this.schedule(entry, this.retryMs[Math.min(entry.attempts, this.retryMs.length) - 1]);
-      }
+      this.failed(batch, error);
     } finally {
       clearTimeout(timer);
-      entry.sending = false;
+      for (const entry of batch) entry.sending = false;
+      this.pump();
     }
+  }
+
+  failed(batch, error) {
+    const [{ alert }] = batch;
+    this.lastError = String(error.message).slice(0, 200);
+    // Nothing arrived, so this try does not use up the group's turn.
+    if (alert.group) this.groups.delete(alert.group);
+    const slowDown = Number(error.response?.body?.parameters?.retry_after);
+    if (slowDown > 0) this.pausedUntil = Date.now() + slowDown * 1000;
+    const waits = alert.danger ? this.dangerRetryMs : this.retryMs;
+    for (const entry of batch) {
+      entry.attempts += 1;
+      entry.readyAt = Date.now() + waits[Math.min(entry.attempts, waits.length) - 1];
+    }
+    logger.error('STAFF ALERT NOT DELIVERED, will retry', {
+      reference: alert.reference,
+      attempts: batch[0].attempts,
+      undelivered: this.waiting.size,
+      error: this.lastError
+    });
   }
 
   async complete(entry) {
     if (this.waiting.get(entry.alert.id) !== entry) return;
-    clearTimeout(entry.timer);
     this.waiting.delete(entry.alert.id);
     await entry.alert.onDelivered?.();
     if (this.waiting.size === 0) this.lastError = null;

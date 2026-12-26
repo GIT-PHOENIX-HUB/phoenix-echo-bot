@@ -85,8 +85,8 @@ describe('mini app through the running gateway', () => {
     const [lead, booking] = runtime.state.requests;
     assert.equal(lead.url, '/v1/intake/generator-lead');
     assert.deepEqual(lead.body, {
-      sqft: 2000,
-      load_watts: 5300,
+      sqft: 2500,
+      load_watts: 5550,
       coverage: 'managed_whole_home',
       name: 'Test Customer',
       phone: '(720) 555-0123'

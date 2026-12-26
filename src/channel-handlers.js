@@ -6,11 +6,15 @@
  * operator, because operators get tools that can run commands on the host.
  */
 
-import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
+import { DANGER_WORDS, PAST_LIMIT } from './alert-rules.js';
+import { DANGER_LINE, looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
 import { OFFICE_PHONE } from './office.js';
 import { normalizeWhatsAppGroupIds as normalizeIdList } from './channels/whatsapp-policy.js';
 
 export { normalizeIdList };
+
+// The list is read for every message, so taking someone off it works at once.
+const operatorsIn = (config) => (typeof config === 'function' ? config() : config)?.operatorChatIds;
 
 function audienceFor(chatId, operatorChatIds) {
   return normalizeIdList(operatorChatIds).includes(String(chatId)) ? 'operator' : 'customer';
@@ -31,10 +35,15 @@ async function warnIfUrgent(audience, text, reply, alertStaff) {
   return true;
 }
 
-/** The danger warning went out already, so past a limit nothing more needs saying. */
-async function customerMayAsk(limits, audience, urgent, message) {
+/**
+ * Past a limit the AI is not asked, so a person has to see the message instead: words
+ * no list knows may still be about danger. After a danger warning staff have it already.
+ */
+async function customerMayAsk(limits, audience, urgent, message, alertStaff) {
   if (audience !== 'customer' || !limits) return { allow: true };
-  return limits.check({ ...message, quiet: urgent });
+  const answer = await limits.check({ ...message, quiet: urgent });
+  if (!answer.allow && !urgent) void alertStaff?.();
+  return answer;
 }
 
 // Customers get their own session name so an operator's earlier notes in the
@@ -45,20 +54,24 @@ function sessionFor(channel, audience, chatId, person) {
   return `${channel}-customer-${chatId}${person ? `-${person}` : ''}`;
 }
 
-/** The Telegram adapter sends whatever this returns, so it must not reply itself. */
+/**
+ * `config` is the channel's settings, or a function that gives the current ones.
+ * The Telegram adapter sends whatever this returns, so this must not reply itself.
+ */
 export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff, limits } = {}) {
   return async (message) => {
-    const audience = audienceFor(message.chatId, config.operatorChatIds);
+    const audience = audienceFor(message.chatId, operatorsIn(config));
     // In a private chat Telegram uses the same number for the chat and the person.
     const person = message.userId === message.chatId ? '' : message.userId;
-    const urgent = await warnIfUrgent(audience, message.text, message.reply, passToStaff && (() => passToStaff({
-      channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what: 'emergency words',
+    const alertStaff = (what) => passToStaff?.({
+      channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what,
       name: message.fromName, username: message.username, text: message.text
-    })));
+    });
+    const urgent = await warnIfUrgent(audience, message.text, message.reply, () => alertStaff(DANGER_WORDS));
     const { allow, notice } = await customerMayAsk(limits, audience, urgent, {
       channel: 'telegram', person: message.userId || message.chatId, ids: [message.chatId, message.userId],
       text: message.text, alreadyCounted: message.alreadyCounted
-    });
+    }, () => alertStaff(PAST_LIMIT));
     if (!allow) return notice;
     return handleMessage(sessionFor('telegram', audience, message.chatId, person), message.text, {
       source: 'telegram',
@@ -74,24 +87,24 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
 /** The WhatsApp channel ignores the return value, so this one does the reply. */
 export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler, limits } = {}) {
   return async (message) => {
-    const audience = audienceFor(message.chatId, config.operatorChatIds);
+    const audience = audienceFor(message.chatId, operatorsIn(config));
     const forStaff = {
-      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || 'emergency words',
+      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || DANGER_WORDS,
       name: message.fromName, phone: message.from, text: message.body, location: message.location
     };
     // An operator's caption still goes to the assistant.
     if (message.mediaKind && !(audience === 'operator' && message.body)) {
       const answer = mediaHandler
         ? await mediaHandler(forStaff)
-        : `We could not get your ${message.mediaKind} to our staff. Please call us at ${OFFICE_PHONE}.`;
+        : `${DANGER_LINE}\n\nWe could not get your ${message.mediaKind} to our staff. Please call us at ${OFFICE_PHONE}.`;
       if (answer && message.reply) await message.reply(answer);
       return answer;
     }
-    const urgent = await warnIfUrgent(audience, message.body, message.reply, passToStaff && (() => passToStaff(forStaff)));
+    const urgent = await warnIfUrgent(audience, message.body, message.reply, () => passToStaff?.(forStaff));
     const { allow, notice } = await customerMayAsk(limits, audience, urgent, {
       channel: 'whatsapp', person: message.from || message.chatId,
       ids: [message.chatId, message.from, `${message.from}@c.us`], text: message.body
-    });
+    }, () => passToStaff?.({ ...forStaff, what: PAST_LIMIT }));
     if (!allow) {
       if (notice && message.reply) await message.reply(notice);
       return notice;
@@ -109,7 +122,7 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
       });
     } catch (error) {
       if (message.reply) {
-        await message.reply(`Sorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`);
+        await message.reply(`Sorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`);
       }
       throw error;
     }

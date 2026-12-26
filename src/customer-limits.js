@@ -9,6 +9,7 @@
 import { createHash } from 'crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { join } from 'path';
+import { DANGER_LINE } from './emergency.js';
 import { getDefaultLogger } from './logger.js';
 import { OFFICE_PHONE } from './office.js';
 
@@ -19,10 +20,13 @@ const MAX_PEOPLE = 10_000;
 
 export const LIMIT_NOTICE = 'Sorry, I cannot answer more messages right now. '
   + `Please call us at ${OFFICE_PHONE} and our staff will help you. `
-  + 'If anyone may be in danger, leave the area and call 911 first.';
+  + `\n\n${DANGER_LINE}`;
+
+/** Every later message past a limit. Short, but never silence: the person may be in danger. */
+export const REPEAT_NOTICE = `${DANGER_LINE}\n\n${OFFICE_PHONE}`;
 
 const tooLongNotice = (max) => `Sorry, that message is too long for me. Please send it again in ${max} characters or fewer, `
-  + `or call us at ${OFFICE_PHONE}.`;
+  + `or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`;
 
 const STAFF = Object.freeze({ allow: true, notice: null });
 
@@ -64,8 +68,9 @@ export class CustomerLimits {
 
   /**
    * May this message go to the AI? Counts it if so.
-   * Resolves { allow, notice }. `notice` is what to tell the customer, or null when they
-   * were already told.
+   * Resolves { allow, notice }. `notice` is what to tell the customer: the full notice once,
+   * then a short 911 line every time. It is null only when `quiet` is set.
+   * When `allow` is false the caller also passes the message to staff.
    * @param {object} message
    * @param {string} message.person the same for one person in every chat on a channel
    * @param {string[]} [message.ids] every ID this could be staff under
@@ -93,7 +98,8 @@ export class CustomerLimits {
         this.everyone.count >= limits.everyonePerDay ? this.everyone.start + DAY_MS : 0
       );
       if (opensAt > 0) {
-        if (quiet || now < one.toldUntil) return { allow: false, notice: null };
+        if (quiet) return { allow: false, notice: null };
+        if (now < one.toldUntil) return { allow: false, notice: REPEAT_NOTICE };
         one.toldUntil = opensAt;
         await this.save();
         return { allow: false, notice: LIMIT_NOTICE };
@@ -112,8 +118,9 @@ export class CustomerLimits {
         });
       }
     }
-    // A long paste arrives in several parts. One reply covers them all.
-    const notice = tooLong && !quiet && !one.toldTooLong ? tooLongNotice(limits.maxMessageLength) : null;
+    // A long paste arrives in several parts. The full notice covers them all.
+    let notice = null;
+    if (tooLong && !quiet) notice = one.toldTooLong ? REPEAT_NOTICE : tooLongNotice(limits.maxMessageLength);
     if (!tooLong) one.toldTooLong = false;
     else if (!quiet) one.toldTooLong = true;
     await this.save();

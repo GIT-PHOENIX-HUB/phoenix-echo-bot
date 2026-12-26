@@ -1,7 +1,7 @@
 import { readFile } from 'fs/promises';
-import { existsSync } from 'fs';
+import { existsSync, realpathSync } from 'fs';
 import { homedir } from 'os';
-import { resolve } from 'path';
+import { basename, dirname, resolve } from 'path';
 import { normalizeWhatsAppGroupIds } from './channels/whatsapp-policy.js';
 
 const DEFAULT_CONFIG = {
@@ -54,7 +54,9 @@ const DEFAULT_CONFIG = {
     miniApp: {
       enabled: false,
       allowedOrigin: '',
-      notifyChatId: ''
+      notifyChatId: '',
+      // Telegram takes about 20 a minute into one group. The rest is kept free for danger.
+      staffAlertsPerMinute: 14
     }
   },
   // How much customers may ask of the AI. Operators and the staff chat are never limited.
@@ -367,6 +369,10 @@ export async function loadConfig(options = {}) {
   config.channels.miniApp.notifyChatId = String(
     resolveEnvRef(config.channels.miniApp.notifyChatId || '')
   ).trim();
+  const staffAlertsPerMinute = Number(process.env.PHOENIX_STAFF_ALERTS_PER_MINUTE || config.channels.miniApp.staffAlertsPerMinute);
+  config.channels.miniApp.staffAlertsPerMinute = Number.isSafeInteger(staffAlertsPerMinute) && staffAlertsPerMinute > 1
+    ? staffAlertsPerMinute
+    : DEFAULT_CONFIG.channels.miniApp.staffAlertsPerMinute;
   const pollIntervalMs = Number(config.channels.telegram.pollIntervalMs);
   config.channels.telegram.pollIntervalMs =
     Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
@@ -414,26 +420,25 @@ class ConfigWatcher extends EventEmitter {
     super();
     this.configPath = configPath;
     this.reloadFn = reloadFn;
-    this.watcher = null;
+    this.watchers = [];
     this.debounceTimer = null;
     this.debounceMs = 500;
   }
 
   start() {
-    if (this.watcher || !existsSync(this.configPath)) {
+    if (this.watchers.length > 0 || !existsSync(this.configPath)) {
       return;
     }
 
     try {
-      this.watcher = watch(this.configPath, (eventType) => {
-        if (eventType === 'change') {
-          this.scheduleReload();
-        }
-      });
-
-      this.watcher.on('error', (error) => {
-        this.emit('error', error);
-      });
+      // The folder, not the file: many editors save by moving a new file over the old one,
+      // and a watch on the old file never hears of that. A linked config is watched at both ends.
+      this.watchers = [...new Set([this.configPath, realpathSync(this.configPath)])].map((path) => (
+        watch(dirname(path), (_eventType, name) => {
+          if (!name || name === basename(path)) this.scheduleReload();
+        })
+      ));
+      for (const watcher of this.watchers) watcher.on('error', (error) => this.emit('error', error));
     } catch (error) {
       this.emit('error', error);
     }
@@ -464,10 +469,8 @@ class ConfigWatcher extends EventEmitter {
       this.debounceTimer = null;
     }
 
-    if (this.watcher) {
-      this.watcher.close();
-      this.watcher = null;
-    }
+    for (const watcher of this.watchers) watcher.close();
+    this.watchers = [];
   }
 }
 

@@ -7,7 +7,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler } from '../src/channel-handlers.js';
 import { loadConfig } from '../src/config.js';
-import { CustomerLimits } from '../src/customer-limits.js';
+import { CustomerLimits, REPEAT_NOTICE } from '../src/customer-limits.js';
 import { createStaffDesk } from '../src/customer-messages.js';
 import { looksLikeEmergency } from '../src/emergency.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
@@ -15,6 +15,13 @@ import { formatStaffNote } from '../src/miniapp-notify.js';
 import { signInitData, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
 
 const HOUR = 60 * 60 * 1000;
+async function until(check, limitMs = 5000) {
+  const deadline = Date.now() + limitMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
 const newDir = () => mkdtemp(join(tmpdir(), 'phoenix-limits-'));
 
 async function limiter(settings = {}, extra = {}) {
@@ -31,14 +38,14 @@ async function limiter(settings = {}, extra = {}) {
 }
 
 describe('counting', () => {
-  test('a person over the hourly limit gets one notice, then nothing, and is let back in later', async () => {
+  test('a person over the hourly limit gets the full notice once, then the short 911 line every time, and is let back in later', async () => {
     const { say, clock } = await limiter();
     for (let i = 0; i < 3; i += 1) assert.equal((await say('1')).allow, true);
     const first = await say('1');
     assert.equal(first.allow, false);
     assert.match(first.notice, /\(720\) 441-7499/);
     assert.match(first.notice, /911/);
-    for (let i = 0; i < 5; i += 1) assert.deepEqual(await say('1'), { allow: false, notice: null });
+    for (let i = 0; i < 5; i += 1) assert.deepEqual(await say('1'), { allow: false, notice: REPEAT_NOTICE });
     assert.equal((await say('2')).allow, true, 'someone else is not affected');
     clock.now += HOUR;
     assert.equal((await say('1')).allow, true);
@@ -52,17 +59,17 @@ describe('counting', () => {
     }
     assert.match((await say('1')).notice, /441-7499/);
     clock.now += HOUR;
-    assert.deepEqual(await say('1'), { allow: false, notice: null }, 'still one notice, hours later');
+    assert.deepEqual(await say('1'), { allow: false, notice: REPEAT_NOTICE }, 'the full notice is still sent once, hours later');
     clock.now += 24 * HOUR;
     assert.equal((await say('1')).allow, true);
   });
 
-  test('everyone together stops at the daily ceiling, each told once', async () => {
+  test('everyone together stops at the daily ceiling, each told every time', async () => {
     const { say, limits, clock } = await limiter({ everyonePerDay: 4 });
     for (const person of ['1', '2', '3', '4']) assert.equal((await say(person)).allow, true);
     for (const person of ['5', '6']) {
       assert.match((await say(person)).notice, /441-7499/);
-      assert.equal((await say(person)).notice, null);
+      assert.equal((await say(person)).notice, REPEAT_NOTICE);
     }
     assert.equal(limits.status().answered, 4);
     assert.equal(limits.status().ceiling, 4);
@@ -74,17 +81,18 @@ describe('counting', () => {
     const { say } = await limiter();
     const results = await Promise.all(Array.from({ length: 20 }, () => say('1')));
     assert.equal(results.filter((r) => r.allow).length, 3);
-    assert.equal(results.filter((r) => r.notice).length, 1);
+    assert.equal(results.filter((r) => /441-7499/.test(r.notice) && r.notice !== REPEAT_NOTICE).length, 1);
+    assert.equal(results.filter((r) => r.notice === REPEAT_NOTICE).length, 16);
   });
 
-  test('a message that is too long is not answered by the AI, is told once, and still counts', async () => {
+  test('a message that is too long is not answered by the AI, is told why once, and still counts', async () => {
     const { say, limits } = await limiter();
     const long = 'x'.repeat(21);
     assert.equal((await say('1', 'x'.repeat(20))).allow, true);
     const told = await say('1', long);
     assert.equal(told.allow, false);
     assert.match(told.notice, /20 characters[\s\S]*441-7499/);
-    assert.equal((await say('1', long)).notice, null, 'one paste split into parts gets one reply');
+    assert.equal((await say('1', long)).notice, REPEAT_NOTICE, 'one paste split into parts gets the full notice once');
     assert.equal(limits.status().answered, 1);
     assert.match((await say('1')).notice, /cannot answer more/);
   });
@@ -102,7 +110,7 @@ describe('counting', () => {
     for (let i = 0; i < 3; i += 1) await one.say('1');
     await one.say('1');
     const two = await limiter({ everyonePerDay: 4 }, { dir: one.dir });
-    assert.deepEqual(await two.say('1'), { allow: false, notice: null });
+    assert.deepEqual(await two.say('1'), { allow: false, notice: REPEAT_NOTICE });
     assert.equal((await two.say('2')).allow, true);
     assert.equal((await two.say('3')).allow, false);
   });
@@ -155,15 +163,16 @@ describe('who and what is limited', () => {
   };
 
   for (const channel of ['viaTelegram', 'viaWhatsApp']) {
-    test(`${channel}: one notice, then no reply and no AI call`, async () => {
+    test(`${channel}: one full notice, then the 911 line, all passed to staff, no AI call`, async () => {
       const it = await reach({ perPersonPerHour: 1 });
       const send = it[channel];
       assert.deepEqual(await send('7@c.us', 'hi'), ['answer']);
       const [notice, ...rest] = await send('7@c.us', 'hi');
       assert.match(notice, /441-7499/);
       assert.equal(rest.length, 0);
-      assert.deepEqual(await send('7@c.us', 'hi'), []);
+      assert.deepEqual(await send('7@c.us', 'hi'), [REPEAT_NOTICE]);
       assert.equal(it.asked.length, 1);
+      assert.deepEqual(it.alerts.map(({ what }) => what), ['message past the limit', 'message past the limit']);
     });
 
     test(`${channel}: danger is always answered and always reaches staff, without an AI call past the limit`, async () => {
@@ -176,7 +185,7 @@ describe('who and what is limited', () => {
           const replies = await send('7@c.us', 'smoke from panel');
           assert.equal(replies.length, 1);
           assert.match(replies[0], /Leave the area now and call 911 first/);
-          assert.equal(it.alerts.length, i);
+          assert.equal(it.alerts.filter(({ what }) => what === 'emergency words').length, i);
         }
         assert.equal(it.asked.length, 1);
       }
@@ -336,14 +345,14 @@ describe('through the running gateway', () => {
     for (let i = 0; i < 6; i += 1) telegram.deliver(701, { text: 'hello' });
     await telegram.waitForSent(3);
     assert.equal(model.state.requests.length, 2);
-    assert.equal(repliesTo(701).length, 3);
+    await until(() => repliesTo(701).length === 6);
 
     telegram.state.sent.length = 0;
     telegram.deliver(701, { text: 'there is smoke in my kitchen' });
     await telegram.waitForSent(2);
     assert.equal(repliesTo(701).length, 1);
     assert.match(repliesTo(701)[0], /Leave the area now and call 911 first/);
-    assert.match(repliesTo(99)[0], /POSSIBLE EMERGENCY/);
+    assert.ok(repliesTo(99).some((note) => /POSSIBLE EMERGENCY[\s\S]*smoke in my kitchen/.test(note)));
     assert.equal(model.state.requests.length, 2);
 
     await gateway.close();
@@ -351,9 +360,9 @@ describe('through the running gateway', () => {
     telegram.state.sent.length = 0;
     telegram.deliver(701, { text: 'hello again' });
     telegram.deliver(702, { text: 'hello' });
-    await telegram.waitForSent(1);
-    assert.equal(repliesTo(701).length, 0);
-    assert.equal(repliesTo(702).length, 1);
+    await until(() => repliesTo(701).length > 0 && repliesTo(702).length > 0);
+    assert.deepEqual(repliesTo(701), [REPEAT_NOTICE], 'still past the limit');
+    assert.match(repliesTo(702)[0], /EV chargers/);
   });
 
   test('staff are not limited', async () => {

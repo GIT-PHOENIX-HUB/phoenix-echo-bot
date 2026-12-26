@@ -49,14 +49,14 @@ test('WhatsApp media with or without a caption is answered and reaches staff wit
     const handler = createWhatsAppMessageHandler(async () => assert.fail('the assistant cannot see pictures'), {}, handlers);
     const message = incoming({ body, mediaKind: 'photo' });
     await handler(message);
-    assert.match(message.replies[0], /call 911 first[\s\S]*alerted our staff/);
+    assert.match(message.replies[0], /call 911[\s\S]*alerted our staff/);
     assert.equal(sent[0].phone, '17205550123');
     assert.equal(sent[0].text, body);
   }
   const down = desk({ up: false });
   const message = incoming({ mediaKind: 'photo' });
   await createWhatsAppMessageHandler(async () => 'x', {}, down)(message);
-  assert.match(message.replies[0], /could not get your photo to our staff.*441-7499/);
+  assert.match(message.replies[0], /could not get your photo to our staff yet.*441-7499/);
 });
 
 test('an operator caption still reaches the assistant, and a captionless picture is still answered', async () => {

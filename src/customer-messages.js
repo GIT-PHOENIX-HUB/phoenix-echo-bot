@@ -5,7 +5,8 @@
  * answered. Nothing here claims more than what happened.
  */
 
-import { SAFETY_FIRST, looksLikeEmergency } from './emergency.js';
+import { PAST_LIMIT } from './alert-rules.js';
+import { DANGER_LINE, SAFETY_FIRST, looksLikeEmergency } from './emergency.js';
 import { getDefaultLogger } from './logger.js';
 import { OFFICE_PHONE } from './office.js';
 
@@ -40,10 +41,11 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
     const times = (recent.get(chat) || []).filter((at) => now() - at < HOUR_MS);
     const over = times.length >= limit;
     if (!over) times.push(now());
+    const last = times.length === limit;
     recent.delete(chat);
     recent.set(chat, times);
     if (recent.size > 5000) recent.delete(recent.keys().next().value);
-    return over;
+    return { over, last };
   }
 
   return async function passToStaff(message) {
@@ -51,7 +53,8 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
     if (String(chatId) === staffChatId()) return { ok: false };
     try {
       const mayBeDanger = looksLikeEmergency(message.text) || UNHEARD.has(message.what);
-      if (!mayBeDanger && overLimit(`${channel} ${chatId}`)) {
+      const { over, last } = mayBeDanger ? {} : overLimit(`${channel} ${chatId}`);
+      if (over) {
         logger.warn('Customer message not passed on: too many from one chat', { channel });
         return { ok: false };
       }
@@ -60,6 +63,8 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
         name: clean(message.name, 100), phone: clean(message.phone, 30), username: clean(message.username, 60),
         text: textForStaff(message.text)
       };
+      // Say so once, so staff know to look in the chat for the rest.
+      if (last && message.what === PAST_LIMIT) request.lastCopied = true;
       for (const key of ['contact', 'location', 'fileId']) if (message[key]) request[key] = message[key];
       const outcome = await ledger.take({
         key: ledger.key(`message:${channel}:${chatId}:${message.what}`, messageId), request, source: channel
@@ -75,10 +80,10 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
 export function mediaReply({ ok, reference }, { what, text }) {
   const safety = looksLikeEmergency(text)
     ? SAFETY_FIRST
-    : 'If anyone may be in danger, leave the area and call 911 first.';
+    : DANGER_LINE;
   const result = ok
     ? `We saved your ${what} and alerted our staff. Reference: ${reference}. I cannot look at it myself, and nothing is booked yet. For a faster answer, call us at ${OFFICE_PHONE}.`
-    : `We could not get your ${what} to our staff. Please call us at ${OFFICE_PHONE}.`;
+    : `We could not get your ${what} to our staff yet. Please call us at ${OFFICE_PHONE}.`;
   return `${safety}\n\n${result}`;
 }
 

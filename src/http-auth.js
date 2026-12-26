@@ -92,7 +92,13 @@ export function validateTelegramInitData(
 export function telegramUserFrom(initData) {
   try {
     const user = JSON.parse(new URLSearchParams(initData).get('user') || '');
-    return user?.id ? { id: String(user.id) } : null;
+    if (!user?.id) return null;
+    const word = (value) => (typeof value === 'string' ? value : '');
+    return {
+      id: String(user.id),
+      name: [word(user.first_name), word(user.last_name)].filter(Boolean).join(' '),
+      username: word(user.username)
+    };
   } catch {
     return null;
   }

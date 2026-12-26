@@ -140,9 +140,13 @@ export async function startStandInModel() {
   return { state, url: `http://127.0.0.1:${port}`, close: closer(server) };
 }
 
-/** Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat. */
+/**
+ * Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat.
+ * `failOnce` lists methods to refuse one time. `perMinute` limits how many messages one chat takes, as Telegram does for groups.
+ */
 export async function startStandInTelegram() {
-  const state = { sent: [], forwarded: [], failFor: [], forwardFails: [], updates: [], nextUpdate: 1 };
+  const state = { sent: [], forwarded: [], failFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1 };
+  const taken = new Map();
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -152,6 +156,20 @@ export async function startStandInTelegram() {
     if (state.failFor.includes(form.chat_id)) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }));
+    }
+    if (state.failOnce.includes(method)) {
+      state.failOnce.splice(state.failOnce.indexOf(method), 1);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error_code: 500, description: 'stand-in: refused once' }));
+    }
+    if (method === 'sendMessage' || method === 'forwardMessage') {
+      const recent = (taken.get(form.chat_id) || []).filter((at) => Date.now() - at < 60_000);
+      if (recent.length >= state.perMinute) {
+        const wait = Math.ceil((recent[0] + 60_000 - Date.now()) / 1000);
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: wait } }));
+      }
+      taken.set(form.chat_id, [...recent, Date.now()]);
     }
     if (method === 'getUpdates') {
       result = state.updates.splice(0);
@@ -228,6 +246,8 @@ export async function startGateway({ runtimeUrl, modelUrl, env = {}, workspace }
       PHOENIX_RUNTIME_TOKEN: TEST_RUNTIME_TOKEN,
       PHOENIX_RUNTIME_TIMEOUT_MS: '700',
       PHOENIX_MODEL_RETRIES: '0',
+      // The stand-in Telegram takes any number of messages, and tests send many at once.
+      PHOENIX_STAFF_ALERTS_PER_MINUTE: '10000',
       ANTHROPIC_AUTH_TOKEN: 'stand-in-model-token',
       ANTHROPIC_BASE_URL: modelUrl || 'http://127.0.0.1:9',
       ...env

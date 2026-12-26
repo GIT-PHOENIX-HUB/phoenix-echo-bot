@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'crypto';
+import { alertRules } from './alert-rules.js';
 import { getDefaultLogger } from './logger.js';
 
 const logger = getDefaultLogger();
@@ -184,6 +185,7 @@ export class IntakeLedger {
 
   alertFor(record) {
     return {
+      ...alertRules(record.request),
       id: record.key,
       reference: record.reference,
       since: record.receivedAt,

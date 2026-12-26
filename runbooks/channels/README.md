@@ -45,8 +45,10 @@ Set in `customerLimits` in the active config, or by env. Shared by Telegram, Wha
 | `exemptIds` | `PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS` | none |
 
 - An hour or a day starts at the first message and ends 60 minutes or 24 hours later.
-- Past a limit the person gets one message with the office number, then nothing until the limit resets.
-  The app chat has to answer each time, so it repeats that message.
+- Past a limit the person gets one message with the office number, then a short "In danger? Leave and call 911"
+  line in English and Spanish every time. The AI is not asked. The app chat repeats the full message.
+- Staff get every message sent past a limit. The first goes at once, then one note a minute holds what everyone wrote.
+  After 30 in an hour from one chat, staff are told that person keeps writing, and only danger is still copied.
 - **Danger words are never held back.** They get the 911 message and a staff alert every time. Past a limit
   the AI is not asked.
 - Photos and files cost no AI call and do not count. A Telegram voice message counts as one message. Past a
@@ -57,3 +59,20 @@ Set in `customerLimits` in the active config, or by env. Shared by Telegram, Wha
 - Counts are in `<workspace>/.phoenix-intake/limits.json` and survive a restart. People are stored as codes, not numbers.
 - `customerLimits` in `/api/channels/status` shows how many were answered. The log says
   `DAILY CUSTOMER MESSAGE CEILING REACHED` when it is full. `message_completed` log lines carry the tokens used.
+
+## Which staff alerts go first
+- Danger goes ahead of everything and is tried again within seconds. Other alerts wait for it.
+- Other alerts use at most 14 Telegram messages a minute (`channels.miniApp.staffAlertsPerMinute`, env
+  `PHOENIX_STAFF_ALERTS_PER_MINUTE`), because Telegram takes about 20 into one group. A pile of photos arrives later, never lost.
+- Many danger messages from one person: three a minute go at once, the rest are gathered into a note every 15 seconds.
+
+## Danger words
+`src/danger-rules.js` decides, for the bot and the app. No list knows every word. The app also shows a fixed 911 line, and
+the bot adds it to every limit notice, photo answer and error. How well the rules did on messages they had not seen is written in
+`tests/fixtures/danger-messages.json`.
+
+## Taking an operator off the list
+Remove the ID from `operatorChatIds` in the active config file and save. It counts from that person's next message, about a second
+later, with no restart. Check for `Configuration reloaded successfully` in the log: a file with a mistake in it is not loaded, and the
+old list stays. If the list is set with `PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS` or `PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS`, that wins over the
+file and needs a restart.

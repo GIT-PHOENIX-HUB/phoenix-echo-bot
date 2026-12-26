@@ -1,3 +1,4 @@
+import { DANGER_LINE } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
 
 const COMMANDS = new Set([
@@ -63,7 +64,7 @@ function commandPayload(command, firstName, miniAppUrl) {
   }
   if (command === '/help' || command === '/support') {
     return {
-      text: `Commands: /service, /generator, /maintenance, /terms. In danger? Leave the area and call 911 first. For urgent help call ${OFFICE_PHONE}.`,
+      text: `Commands: /service, /generator, /maintenance, /terms. For urgent help call ${OFFICE_PHONE}.\n\n${DANGER_LINE}`,
       options: {}
     };
   }

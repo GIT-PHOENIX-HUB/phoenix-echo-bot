@@ -39,7 +39,7 @@ import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk } from './customer-messages.js';
 import { looksLikeEmergency } from './emergency.js';
-import { formatStaffNote } from './miniapp-notify.js';
+import { formatStaffNotes } from './miniapp-notify.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
 import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
@@ -229,10 +229,11 @@ function staffAlertProblem() {
 
 const staffAlerts = new StaffAlerts({
   problem: staffAlertProblem,
-  send: async (alert) => {
+  perMinute: () => config.channels?.miniApp?.staffAlertsPerMinute,
+  send: async (alert, others = []) => {
     const { record } = alert;
     // A retry for the file alone must not repeat the note.
-    if (!alert.noteSent) await messageRouter.sendMessage('telegram', staffChatId(), formatStaffNote(record));
+    if (!alert.noteSent) await messageRouter.sendMessage('telegram', staffChatId(), formatStaffNotes([record, ...others.map((other) => other.record)]));
     alert.noteSent = true;
     const { channel, chatId, messageId, fileId } = record.request;
     if (channel !== 'Telegram' || !fileId) return;
@@ -258,10 +259,12 @@ const customerLimits = new CustomerLimits({
     String(id) === staffChatId() || isOperatorChat(id, config.channels?.[channel]?.operatorChatIds)
   ))
 });
-const mediaHandlerFor = (channelConfig) => createMediaHandler({
+// Read each time: someone taken off the operator list in the config file loses access at once.
+const channelSettings = (name) => () => config.channels?.[name] || {};
+const mediaHandlerFor = (name) => createMediaHandler({
   passToStaff,
   staffChatId,
-  isOperator: (chatId) => isOperatorChat(chatId, channelConfig.operatorChatIds)
+  isOperator: (chatId) => isOperatorChat(chatId, channelSettings(name)().operatorChatIds)
 });
 
 /** Say loudly at startup when customers can write in but no person would hear of it. */
@@ -290,10 +293,10 @@ if (whatsappConfig.enabled) {
   try {
     const whatsappChannel = createWhatsAppChannel(
       whatsappConfig,
-      createWhatsAppMessageHandler(handleMessage, whatsappConfig, {
+      createWhatsAppMessageHandler(handleMessage, channelSettings('whatsapp'), {
         passToStaff,
         limits: customerLimits,
-        mediaHandler: mediaHandlerFor(whatsappConfig)
+        mediaHandler: mediaHandlerFor('whatsapp')
       })
     );
     messageRouter.registerAdapter('whatsapp', whatsappChannel);
@@ -339,8 +342,8 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       ),
       whisperApiKey: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey,
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
-    }, createTelegramMessageHandler(handleMessage, telegramConfig, { passToStaff, limits: customerLimits }), {
-      mediaHandler: mediaHandlerFor(telegramConfig),
+    }, createTelegramMessageHandler(handleMessage, channelSettings('telegram'), { passToStaff, limits: customerLimits }), {
+      mediaHandler: mediaHandlerFor('telegram'),
       // Without a key nothing is transcribed or paid for, so nothing is counted.
       claimVoice: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey
         ? async ({ chatId, userId }) => (await customerLimits.check({

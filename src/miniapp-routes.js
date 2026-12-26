@@ -7,6 +7,7 @@
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
 import { randomUUID } from 'crypto';
+import { DANGER_WORDS, PAST_LIMIT } from './alert-rules.js';
 import { LIMIT_NOTICE } from './customer-limits.js';
 import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
 import { DuplicateMismatchError, IntakeLedger } from './intake-ledger.js';
@@ -453,17 +454,18 @@ export function registerMiniAppRoutes(app, deps = {}) {
     // opens someone else's conversation.
     const conversation = String(req.body.sessionId || 'default').slice(0, 64);
     const session = `miniapp-${req.telegramUser?.id || 'gateway'}-${conversation}`;
-    if (urgent && passToStaff) {
-      void passToStaff({
-        channel: 'Mini app chat', chatId: req.telegramUser?.id || 'gateway', messageId: requestId, what: 'emergency words', text: message
-      });
-    }
+    const alertStaff = (what) => void passToStaff?.({
+      channel: 'Mini app chat', chatId: req.telegramUser?.id || 'gateway', messageId: requestId, what, text: message,
+      name: req.telegramUser?.name, username: req.telegramUser?.username
+    });
+    if (urgent) alertStaff(DANGER_WORDS);
     const answer = (response) => res.json(envelope({ data: { response }, requestId }));
     if (tooLong) return answer(SAFETY_FIRST);
     if (limits) {
       // The same person as in Telegram, so the two share one limit.
       const person = String(req.telegramUser?.id || 'gateway');
       const { allow } = await limits.check({ channel: 'telegram', person, text: message, quiet: true });
+      if (!allow && !urgent) alertStaff(PAST_LIMIT);
       if (!allow) return answer(urgent ? SAFETY_FIRST : LIMIT_NOTICE);
     }
     try {

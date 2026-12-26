@@ -26,7 +26,7 @@ test('channel flags control WhatsApp startup and Mini App route registration', a
   assert.match(source, /const whatsappChannel = createWhatsAppChannel\(\s*whatsappConfig/);
   assert.doesNotMatch(source, /await createWhatsAppChannel\(/);
   assert.match(source, /messageRouter\.registerAdapter\('whatsapp', whatsappChannel\)/);
-  assert.match(source, /createWhatsAppMessageHandler\(handleMessage, whatsappConfig,/);
+  assert.match(source, /createWhatsAppMessageHandler\(handleMessage, channelSettings\('whatsapp'\),/);
 
   assert.match(source, /if \(miniAppConfig\.enabled\)/);
   assert.match(source, /registerMiniAppRoutes\(app,/);

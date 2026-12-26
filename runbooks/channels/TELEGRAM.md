@@ -37,7 +37,7 @@ Message limits for customers: see [the shared section](README.md#customer-messag
   the runtime, because that launch has no signed data.
 - Send a photo, a shared contact and a photo with a caption → each gets a reply, and staff get an alert with a copy of the photo.
   With staff alerts off, the reply asks the customer to call.
-- Danger words (smoke, fire, shock, downed line, gas smell) get the 911 message before anything else.
+- Danger words (smoke, fire, shock, downed line, gas smell, in English or Spanish) get the 911 message in both languages before anything else.
 - `curl -s localhost:18790/health` (bot up) and `curl -s localhost:9120/healthz` (runtime up).
 ## Disable / rollback
 Set `channels.telegram.enabled` to `false` and restart to stop polling. Mini App HTTP routes have their own

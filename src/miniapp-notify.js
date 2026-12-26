@@ -30,7 +30,7 @@ const LIMITS = {
   submissionId: 64, type: 40, name: 100, phone: 30, address: 200, notes: 2000, description: 2000,
   category: 40, urgency: 20, property: 20, property_type: 20,
   service: 60, service_key: 40, serviceKey: 40, serviceCode: 40, generatorModel: 100, model: 100,
-  preferredDate: 10, preferredTime: 20, coverage: 40, recommended: 60, alternative: 60
+  homeSize: 20, preferredDate: 10, preferredTime: 20, coverage: 40, recommended: 60, alternative: 60
 };
 const NUMBERS = ['sqft', 'load_watts', 'totalLoadWatts', 'pickedWatts', 'requiredKW', 'recommendedKW', 'estimatedTotal'];
 
@@ -55,12 +55,23 @@ export function isEmergencyRequest(data) {
   return data?.urgency === 'emergency' || looksLikeEmergency(`${data?.notes || ''}\n${data?.description || ''}\n${data?.text || ''}`);
 }
 
+const HOME_SIZES = {
+  over_4500: () => '⚠️ OVER 4,500 sq ft. The app gave no size: an electrician must size this one',
+  unknown: (sqft) => `the customer did not know. The app counted ${sqft} sq ft, the largest it sizes`
+};
+
+function homeSizeText(data) {
+  const sqft = Number(data.sqft);
+  if (Object.hasOwn(HOME_SIZES, data.homeSize || '')) return HOME_SIZES[data.homeSize](sqft);
+  return sqft > 0 ? `${sqft} sq ft${data.homeSize ? ' (the top of the range they picked)' : ''}` : 'not given';
+}
+
 function generatorLines(data) {
   const watts = Number(data.load_watts ?? data.totalLoadWatts ?? 0);
   const lines = [
     'GENERATOR LEAD (app estimate, an electrician must confirm)',
     data.exceedsTool
-      ? 'Customer was shown: no size, the load is larger than the app covers'
+      ? `Customer was shown: no size, the ${data.homeSize === 'over_4500' ? 'home' : 'load'} is larger than the app covers`
       : `Customer was shown: Generac ${data.recommended || 'unknown'}`
   ];
   if (data.estimatedTotal) lines.push(`Total shown: $${data.estimatedTotal.toFixed(2)}`);
@@ -68,9 +79,9 @@ function generatorLines(data) {
     lines.push('⚠️ That unit is smaller than the load below. Do not quote it.');
   }
   lines.push(
-    `Load: ${(watts / 1000).toFixed(1)} kW`,
+    `Load: ${data.homeSize === 'over_4500' ? 'at least ' : ''}${(watts / 1000).toFixed(1)} kW`,
     `Coverage: ${clean(data.coverage)}`,
-    `Home size: ${Number(data.sqft) > 0 ? `${Number(data.sqft)} sq ft` : 'not given'}`
+    `Home size: ${homeSizeText(data)}`
   );
   if (data.circuits?.length) lines.push(`Items: ${data.circuits.join(', ')}`);
   return lines;
@@ -100,6 +111,7 @@ function requestLines(data) {
   }
   const lines = [`${clean(data.channel, 40)} MESSAGE: ${clean(data.what, 60)}`];
   if (data.contact) lines.push(`Shared contact: ${clean(data.contact.name)} ${clean(data.contact.phone, 30)}`);
+  if (data.lastCopied) lines.push('This person keeps writing. Later messages this hour are only copied here if they look like danger. Please check the chat.');
   lines.push(`Chat: ${clean(data.chatId, 80)}${data.username ? ` (@${clean(data.username, 60)})` : ''}`);
   return lines;
 }
@@ -131,5 +143,21 @@ export function formatStaffNote(record) {
   }
   const note = clean(data.notes || data.description || data.text, 2000);
   if (note) lines.push(`💬 ${note}`);
+  return lines.join('\n').slice(0, TELEGRAM_LIMIT);
+}
+
+/** One note for several messages, so a lot of them does not flood staff. */
+export function formatStaffNotes(records) {
+  if (records.length === 1) return formatStaffNote(records[0]);
+  const danger = records.some(({ request }) => isEmergencyRequest(request));
+  const lines = [
+    ...(danger ? ['🚨 POSSIBLE EMERGENCY: call now'] : []),
+    danger ? `${records.length} more messages:` : `${records.length} messages past the limit, not answered by the assistant:`
+  ];
+  for (const { request, reference } of records) {
+    const from = [clean(request.name, 100), clean(request.phone, 30), `${clean(request.channel, 40)} ${clean(request.chatId, 80)}`, request.username && `@${clean(request.username, 60)}`];
+    lines.push('', `👤 ${from.filter(Boolean).join(', ')} (${reference})`, `💬 ${clean(request.text, 2000)}`);
+    if (request.lastCopied) lines.push('This person keeps writing. Please check the chat.');
+  }
   return lines.join('\n').slice(0, TELEGRAM_LIMIT);
 }
