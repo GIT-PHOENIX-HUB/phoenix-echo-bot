@@ -19,6 +19,8 @@ channels offline.
 - env `PHOENIX_WHATSAPP_ENABLED`
 - env `PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS` (comma-separated exact group IDs)
 
+Message limits for customers: see [the shared section](README.md#customer-message-limits).
+
 ## Enable
 1. Set `channels.whatsapp.enabled: true`; restart with a terminal attached.
 2. Scan the QR code with the company WhatsApp phone (one-time; session persists to `sessionDir`).

@@ -36,7 +36,9 @@ import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
 import { IntakeStore } from './intake-store.js';
 import { StaffAlerts } from './staff-alerts.js';
+import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk } from './customer-messages.js';
+import { looksLikeEmergency } from './emergency.js';
 import { formatStaffNote } from './miniapp-notify.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
 import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
@@ -242,6 +244,13 @@ const staffAlerts = new StaffAlerts({
 // One record for every way a customer request can arrive.
 const intakeLedger = new IntakeLedger({ store: new IntakeStore(WORKSPACE), alerts: staffAlerts });
 const passToStaff = createStaffDesk({ ledger: intakeLedger, staffChatId });
+const customerLimits = new CustomerLimits({
+  workspace: WORKSPACE,
+  settings: () => config.customerLimits,
+  isStaff: ({ channel, ids }) => ids.some((id) => id && (
+    String(id) === staffChatId() || isOperatorChat(id, config.channels?.[channel]?.operatorChatIds)
+  ))
+});
 const mediaHandlerFor = (channelConfig) => createMediaHandler({
   passToStaff,
   staffChatId,
@@ -276,6 +285,7 @@ if (whatsappConfig.enabled) {
       whatsappConfig,
       createWhatsAppMessageHandler(handleMessage, whatsappConfig, {
         passToStaff,
+        limits: customerLimits,
         mediaHandler: mediaHandlerFor(whatsappConfig)
       })
     );
@@ -322,8 +332,14 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       ),
       whisperApiKey: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey,
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
-    }, createTelegramMessageHandler(handleMessage, telegramConfig, { passToStaff }), {
+    }, createTelegramMessageHandler(handleMessage, telegramConfig, { passToStaff, limits: customerLimits }), {
       mediaHandler: mediaHandlerFor(telegramConfig),
+      // Without a key nothing is transcribed or paid for, so nothing is counted.
+      claimVoice: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey
+        ? async ({ chatId, userId }) => (await customerLimits.check({
+            channel: 'telegram', person: userId || chatId, ids: [chatId, userId], quiet: true
+          })).allow
+        : null,
       webAppDataHandler: miniAppConfig.enabled
         ? (message) => takeTelegramMiniAppFallback(intakeLedger, message)
         : null
@@ -337,6 +353,11 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
 
 void checkStaffAlerts();
 void intakeLedger.load();
+void customerLimits.load();
+{
+  const { exemptIds, ...limits } = config.customerLimits;
+  logger.info('Customer message limits', { ...limits, exempt: exemptIds.length });
+}
 
 // Initialize cron scheduler standalone
 const cronScheduler = new CronScheduler({
@@ -406,8 +427,13 @@ app.use((error, req, res, next) => {
 app.use(express.static(join(PROJECT_ROOT, 'public')));
 
 // Rate limiting (protects AI spend + reduces abuse). WebSocket message-rate should be handled separately.
+// A danger message in the app chat always gets through. Past the customer limits it costs no AI call.
+const isDangerInAppChat = (req) => req.method === 'POST'
+  && /^\/api\/miniapp\/chat\/?$/i.test(req.originalUrl.split('?')[0])
+  && looksLikeEmergency(req.body?.message);
 const generalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
+  skip: isDangerInAppChat,
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
@@ -416,6 +442,7 @@ const generalApiLimiter = rateLimit({
 
 const chatLimiter = rateLimit({
   windowMs: 60 * 1000,
+  skip: isDangerInAppChat,
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
@@ -499,6 +526,7 @@ if (miniAppConfig.enabled) {
     ledger: intakeLedger,
     runtime: () => config.runtime,
     passToStaff,
+    limits: customerLimits,
     miniApp: () => config.channels?.miniApp || miniAppConfig
   });
   logger.info('Mini App routes enabled', {
@@ -524,7 +552,7 @@ app.get('/api/channels/status', (req, res) => {
   try {
     const routerStatus = { channels: messageRouter.getStatus() };
     const jobs = cronScheduler.listJobs();
-    res.json({ ...routerStatus, staffAlerts: staffAlerts.status(), cronJobs: jobs, requestId: req.requestId });
+    res.json({ ...routerStatus, staffAlerts: staffAlerts.status(), customerLimits: customerLimits.status(), cronJobs: jobs, requestId: req.requestId });
   } catch (error) {
     logger.error('Failed to load channel status', { error: error.message });
     res.status(500).json({ error: error.message, requestId: req.requestId });
@@ -1363,11 +1391,13 @@ async function handleMessage(sessionId, userMessage, context = {}) {
 
   // Load prior conversation state and keep conversational turns (including tool turns).
   const prior = await sessionManager.load(safeSessionId);
+  // A declined question stays on file but is not sent again: the model would keep declining.
+  const declined = new Set(prior.filter((m) => m?.declined).map((m) => m.requestId));
   const history = prior
-    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && isModelContent(m.content))
+    .filter((m) => m && !(m.requestId && declined.has(m.requestId)) && (m.role === 'user' || m.role === 'assistant') && isModelContent(m.content))
     .map((m) => ({ role: m.role, content: normalizeModelContent(m.content) }));
 
-  const userEntry = { role: 'user', content: userMessage, ts: new Date().toISOString() };
+  const userEntry = { role: 'user', content: userMessage, ts: new Date().toISOString(), requestId };
   history.push({ role: 'user', content: userMessage });
   await sessionManager.append(safeSessionId, userEntry);
 
@@ -1377,6 +1407,7 @@ async function handleMessage(sessionId, userMessage, context = {}) {
     const agent = new AgentRunner({
       clientOptions: authConfig.clientOptions,
       systemPrompt,
+      forCustomer: isCustomer,
       tools: isCustomer ? [] : tools,
       executeToolCall: isCustomer ? null : executeToolCall,
       model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929',
@@ -1401,7 +1432,9 @@ async function handleMessage(sessionId, userMessage, context = {}) {
       await sessionManager.append(safeSessionId, {
         role,
         content,
-        ts: new Date().toISOString()
+        ts: new Date().toISOString(),
+        requestId,
+        ...(result.stopReason === 'refusal' ? { declined: true } : {})
       });
     }
     await sessionManager.snapshot(safeSessionId);
@@ -1409,6 +1442,8 @@ async function handleMessage(sessionId, userMessage, context = {}) {
     logEvent('info', 'message_completed', {
       requestId,
       sessionId: withoutPhone(safeSessionId),
+      stopReason: result.stopReason,
+      ...result.usage,
       preview: isCustomer ? '(customer reply)' : response.substring(0, 100)
     });
     return response;

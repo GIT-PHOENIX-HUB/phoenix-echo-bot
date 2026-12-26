@@ -23,6 +23,8 @@ commands on the host. List private chats only: listing a group gives those tools
 - `channels.telegram.miniAppUrl` ← env `PHOENIX_TELEGRAM_MINIAPP_URL` — Web App buttons for the registered commands
 - `runtime.baseUrl` — the Phoenix runtime the intake forward targets (`http://127.0.0.1:9120`)
 
+Message limits for customers: see [the shared section](README.md#customer-message-limits).
+
 ## Enable
 1. Bot token present in env (BotFather-issued; slot only — never commit).
 2. Set `channels.telegram.enabled: true` in the active config; set `PHOENIX_TELEGRAM_MINIAPP_URL`.

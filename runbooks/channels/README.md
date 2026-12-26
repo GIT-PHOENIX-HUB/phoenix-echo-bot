@@ -32,3 +32,28 @@ is configured. Do not edit a checked-in template unless it is the logged active 
 
 ## Escalation
 Channel down or misbehaving → post to the oversight channel (FORMATION/COMMS) with the bot log lines; secrets NEVER in the post. Credential slots live in the vault/env, never in this repo. Outbound to customers is draft-first wherever an approval surface exists — never auto-send beyond the channel's scoped, ruled behavior.
+
+## Customer message limits
+Set in `customerLimits` in the active config, or by env. Shared by Telegram, WhatsApp and the app chat.
+
+| Setting | Env | Default |
+|---|---|---|
+| `perPersonPerHour` | `PHOENIX_CUSTOMER_MESSAGES_PER_HOUR` | 20 |
+| `perPersonPerDay` | `PHOENIX_CUSTOMER_MESSAGES_PER_DAY` | 50 |
+| `everyonePerDay` | `PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY` | 300 |
+| `maxMessageLength` (characters) | `PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH` | 2000 (the app chat keeps its own 1000) |
+| `exemptIds` | `PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS` | none |
+
+- An hour or a day starts at the first message and ends 60 minutes or 24 hours later.
+- Past a limit the person gets one message with the office number, then nothing until the limit resets.
+  The app chat has to answer each time, so it repeats that message.
+- **Danger words are never held back.** They get the 911 message and a staff alert every time. Past a limit
+  the AI is not asked.
+- Photos and files cost no AI call and do not count. A Telegram voice message counts as one message. Past a
+  limit it is not turned into text: staff get the recording and the customer is told about 911.
+- Never limited: operators, the staff chat (set it as a number, not an `@name`), and anyone in `exemptIds`.
+  People in `exemptIds` still get the customer assistant, without tools.
+- A blank, zero or wrong value gives the default, never "no limit".
+- Counts are in `<workspace>/.phoenix-intake/limits.json` and survive a restart. People are stored as codes, not numbers.
+- `customerLimits` in `/api/channels/status` shows how many were answered. The log says
+  `DAILY CUSTOMER MESSAGE CEILING REACHED` when it is full. `message_completed` log lines carry the tokens used.

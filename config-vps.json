@@ -33,6 +33,13 @@
       "allowedOrigin": "env:PHOENIX_MINIAPP_ALLOWED_ORIGIN"
     }
   },
+  "customerLimits": {
+    "perPersonPerHour": 20,
+    "perPersonPerDay": 50,
+    "everyonePerDay": 300,
+    "maxMessageLength": 2000,
+    "exemptIds": []
+  },
   "cron": {
     "enabled": false,
     "enableOvernightIntel": false,

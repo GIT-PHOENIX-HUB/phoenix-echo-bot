@@ -25,9 +25,16 @@ export function isOperatorChat(chatId, operatorChatIds) {
  * arrives even when the assistant is slow or down. Staff are alerted alongside.
  */
 async function warnIfUrgent(audience, text, reply, alertStaff) {
-  if (audience !== 'customer' || !looksLikeEmergency(text)) return;
+  if (audience !== 'customer' || !looksLikeEmergency(text)) return false;
   void alertStaff?.();
   await reply?.(SAFETY_FIRST);
+  return true;
+}
+
+/** The danger warning went out already, so past a limit nothing more needs saying. */
+async function customerMayAsk(limits, audience, urgent, message) {
+  if (audience !== 'customer' || !limits) return { allow: true };
+  return limits.check({ ...message, quiet: urgent });
 }
 
 // Customers get their own session name so an operator's earlier notes in the
@@ -39,15 +46,20 @@ function sessionFor(channel, audience, chatId, person) {
 }
 
 /** The Telegram adapter sends whatever this returns, so it must not reply itself. */
-export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff } = {}) {
+export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff, limits } = {}) {
   return async (message) => {
     const audience = audienceFor(message.chatId, config.operatorChatIds);
     // In a private chat Telegram uses the same number for the chat and the person.
     const person = message.userId === message.chatId ? '' : message.userId;
-    await warnIfUrgent(audience, message.text, message.reply, passToStaff && (() => passToStaff({
+    const urgent = await warnIfUrgent(audience, message.text, message.reply, passToStaff && (() => passToStaff({
       channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what: 'emergency words',
       name: message.fromName, username: message.username, text: message.text
     })));
+    const { allow, notice } = await customerMayAsk(limits, audience, urgent, {
+      channel: 'telegram', person: message.userId || message.chatId, ids: [message.chatId, message.userId],
+      text: message.text, alreadyCounted: message.alreadyCounted
+    });
+    if (!allow) return notice;
     return handleMessage(sessionFor('telegram', audience, message.chatId, person), message.text, {
       source: 'telegram',
       channel: 'telegram',
@@ -60,7 +72,7 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
 }
 
 /** The WhatsApp channel ignores the return value, so this one does the reply. */
-export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler } = {}) {
+export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler, limits } = {}) {
   return async (message) => {
     const audience = audienceFor(message.chatId, config.operatorChatIds);
     const forStaff = {
@@ -75,7 +87,15 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
       if (answer && message.reply) await message.reply(answer);
       return answer;
     }
-    await warnIfUrgent(audience, message.body, message.reply, passToStaff && (() => passToStaff(forStaff)));
+    const urgent = await warnIfUrgent(audience, message.body, message.reply, passToStaff && (() => passToStaff(forStaff)));
+    const { allow, notice } = await customerMayAsk(limits, audience, urgent, {
+      channel: 'whatsapp', person: message.from || message.chatId,
+      ids: [message.chatId, message.from, `${message.from}@c.us`], text: message.body
+    });
+    if (!allow) {
+      if (notice && message.reply) await message.reply(notice);
+      return notice;
+    }
     let response;
     try {
       const person = message.isGroup ? message.from : '';

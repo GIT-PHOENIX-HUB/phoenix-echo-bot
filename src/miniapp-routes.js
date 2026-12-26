@@ -7,6 +7,7 @@
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
 import { randomUUID } from 'crypto';
+import { LIMIT_NOTICE } from './customer-limits.js';
 import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
 import { DuplicateMismatchError, IntakeLedger } from './intake-ledger.js';
 import { completeRequest } from './miniapp-notify.js';
@@ -358,6 +359,7 @@ export function registerMiniAppRoutes(app, deps = {}) {
     runtime,
     miniApp = {},
     passToStaff = null,
+    limits = null,
     fetchImpl = fetch
   } = deps;
   const ledger = deps.ledger || new IntakeLedger();
@@ -442,18 +444,27 @@ export function registerMiniAppRoutes(app, deps = {}) {
     if (!handleMessage) return refuse(req, res, 503, 'Chat service unavailable');
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!message) return refuse(req, res, 400, 'Message required');
-    if (message.length > MAX_QUESTION_LENGTH) {
+    const urgent = looksLikeEmergency(message);
+    const tooLong = message.length > MAX_QUESTION_LENGTH;
+    if (tooLong && !urgent) {
       return refuse(req, res, 400, `Message is too long (${MAX_QUESTION_LENGTH} characters at most)`);
     }
     // The Telegram user is part of the name, so guessing a session ID never
     // opens someone else's conversation.
     const conversation = String(req.body.sessionId || 'default').slice(0, 64);
     const session = `miniapp-${req.telegramUser?.id || 'gateway'}-${conversation}`;
-    const urgent = looksLikeEmergency(message);
     if (urgent && passToStaff) {
       void passToStaff({
         channel: 'Mini app chat', chatId: req.telegramUser?.id || 'gateway', messageId: requestId, what: 'emergency words', text: message
       });
+    }
+    const answer = (response) => res.json(envelope({ data: { response }, requestId }));
+    if (tooLong) return answer(SAFETY_FIRST);
+    if (limits) {
+      // The same person as in Telegram, so the two share one limit.
+      const person = String(req.telegramUser?.id || 'gateway');
+      const { allow } = await limits.check({ channel: 'telegram', person, text: message, quiet: true });
+      if (!allow) return answer(urgent ? SAFETY_FIRST : LIMIT_NOTICE);
     }
     try {
       const response = await handleMessage(session, message, {
@@ -462,12 +473,10 @@ export function registerMiniAppRoutes(app, deps = {}) {
         audience: 'customer'
       });
       if (!response) throw new Error('Assistant returned no answer');
-      return res.json(envelope({
-        data: { response: urgent ? `${SAFETY_FIRST}\n\n${response}` : response }, requestId
-      }));
+      return answer(urgent ? `${SAFETY_FIRST}\n\n${response}` : response);
     } catch (error) {
       logger.error('MiniApp chat error', { error: error.message, requestId });
-      if (urgent) return res.json(envelope({ data: { response: SAFETY_FIRST }, requestId }));
+      if (urgent) return answer(SAFETY_FIRST);
       return refuse(req, res, 502, 'Chat is unavailable right now');
     }
   });

@@ -78,6 +78,7 @@ export class TelegramAdapter {
     this.messageHandler = messageHandler;
     this.webAppDataHandler = options.webAppDataHandler || null;
     this.mediaHandler = options.mediaHandler || null;
+    this.claimVoice = options.claimVoice || null;
     this.bot = null;
     this.ready = false;
 
@@ -227,6 +228,12 @@ export class TelegramAdapter {
         return;
       }
 
+      // 1b. Turning speech into text costs money. Past the limit a person listens instead.
+      if (this.claimVoice && !await this.claimVoice({ chatId: String(chatId), userId: String(msg.from?.id || '') })) {
+        await this._handleMedia(msg);
+        return;
+      }
+
       const fileUrl = `https://api.telegram.org/file/bot${this.config.botToken}/${file.file_path}`;
 
       // 2. Download audio
@@ -255,6 +262,7 @@ export class TelegramAdapter {
         source: 'telegram',
         messageType: 'voice',
         voiceDuration: duration,
+        alreadyCounted: Boolean(this.claimVoice),
         reply: async (text) => { await this.bot.sendMessage(chatId, text); }
       });
 

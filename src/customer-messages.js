@@ -11,11 +11,27 @@ import { OFFICE_PHONE } from './office.js';
 
 const logger = getDefaultLogger();
 const HOUR_MS = 60 * 60 * 1000;
+const TEXT_MAX = 2000;
+// Nobody has listened to these yet, so they might be about danger.
+const UNHEARD = new Set(['voice message', 'audio file']);
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
+
+/** What staff read. In a very long message, the part with the danger words. */
+function textForStaff(value) {
+  const text = String(value ?? '').trim();
+  if (text.length > TEXT_MAX && looksLikeEmergency(text)) {
+    for (let start = 0; start < text.length; start += TEXT_MAX / 2) {
+      const part = text.slice(start, start + TEXT_MAX);
+      if (looksLikeEmergency(part)) return part;
+    }
+  }
+  return text.slice(0, TEXT_MAX);
+}
 
 /**
  * Returns `passToStaff(message)`, which resolves { ok, reference }. One chat can
- * raise `limit` alerts an hour, so a stranger cannot bury real requests.
+ * raise `limit` alerts an hour, so a stranger cannot bury real requests. Danger words
+ * and voice messages nobody has heard always go through.
  */
 export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, now = Date.now }) {
   const recent = new Map();
@@ -34,14 +50,15 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
     const { channel, chatId, messageId } = message;
     if (String(chatId) === staffChatId()) return { ok: false };
     try {
-      if (overLimit(`${channel} ${chatId}`)) {
+      const mayBeDanger = looksLikeEmergency(message.text) || UNHEARD.has(message.what);
+      if (!mayBeDanger && overLimit(`${channel} ${chatId}`)) {
         logger.warn('Customer message not passed on: too many from one chat', { channel });
         return { ok: false };
       }
       const request = {
         channel, chatId: String(chatId), messageId: String(messageId), what: message.what,
         name: clean(message.name, 100), phone: clean(message.phone, 30), username: clean(message.username, 60),
-        text: clean(message.text, 2000)
+        text: textForStaff(message.text)
       };
       for (const key of ['contact', 'location', 'fileId']) if (message[key]) request[key] = message[key];
       const outcome = await ledger.take({

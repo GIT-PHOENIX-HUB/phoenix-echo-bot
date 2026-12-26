@@ -18,6 +18,9 @@ It talks to real customers, and its operator assistant can run commands on the h
 - Never tell a customer something was received unless the runtime gave a live answer with a receipt
   (`isLiveAcceptance`). "Saved" needs both a saved record and a delivered staff alert. Otherwise: please call.
 - Danger words always get the 911 message first (`src/emergency.js`). The mini app's `app.js` holds the same patterns.
+- Every customer path to the AI goes through `CustomerLimits` (`src/customer-limits.js`). Danger words are answered and sent to
+  staff before it is asked, and no limit may hold them back. Staff are never limited.
+- Only a tool call continues the agent loop. Every other finish ends it (`src/finish-text.js`).
 - Customer names, numbers, addresses and messages never go in a log.
 - Customer-facing errors never include internal details.
 

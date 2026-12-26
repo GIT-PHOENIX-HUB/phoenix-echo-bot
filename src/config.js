@@ -57,6 +57,14 @@ const DEFAULT_CONFIG = {
       notifyChatId: ''
     }
   },
+  // How much customers may ask of the AI. Operators and the staff chat are never limited.
+  customerLimits: {
+    perPersonPerHour: 20,
+    perPersonPerDay: 50,
+    everyonePerDay: 300,
+    maxMessageLength: 2000,
+    exemptIds: []
+  },
   cron: {
     enabled: false,
     enableOvernightIntel: false,
@@ -119,6 +127,24 @@ function resolveEnvRef(value) {
   const envKey = value.slice(4).trim();
   if (!envKey) return '';
   return process.env[envKey] || '';
+}
+
+const CUSTOMER_LIMIT_ENV = {
+  perPersonPerHour: 'PHOENIX_CUSTOMER_MESSAGES_PER_HOUR',
+  perPersonPerDay: 'PHOENIX_CUSTOMER_MESSAGES_PER_DAY',
+  everyonePerDay: 'PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY',
+  maxMessageLength: 'PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH'
+};
+
+/** A value that is not a whole number above zero gets the default, never "no limit". */
+function normalizeCustomerLimits(value) {
+  const limits = {};
+  for (const [key, envKey] of Object.entries(CUSTOMER_LIMIT_ENV)) {
+    const asked = Number(process.env[envKey] || value?.[key]);
+    limits[key] = Number.isSafeInteger(asked) && asked > 0 ? asked : DEFAULT_CONFIG.customerLimits[key];
+  }
+  limits.exemptIds = normalizeWhatsAppGroupIds(process.env.PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS ?? value?.exemptIds);
+  return limits;
 }
 
 function normalizeJobs(jobs) {
@@ -365,6 +391,8 @@ export async function loadConfig(options = {}) {
   config.channels.miniApp.allowedOrigin = resolveEnvRef(
     config.channels.miniApp.allowedOrigin || ''
   );
+
+  config.customerLimits = normalizeCustomerLimits(config.customerLimits);
 
   const cronConfig = config?.cron && typeof config.cron === 'object' ? config.cron : {};
   config.cron = {

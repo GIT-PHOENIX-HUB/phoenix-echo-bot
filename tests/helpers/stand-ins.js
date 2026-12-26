@@ -111,9 +111,12 @@ export async function startStandInRuntime() {
   return { state, url: `http://127.0.0.1:${port}`, close: closer(server) };
 }
 
-/** Stand-in for the AI model. Records what it was sent and answers a fixed line. */
+/**
+ * Stand-in for the AI model. Records what it was sent and answers a fixed line.
+ * Set `state.stopReason` and `state.text` to end an answer another way.
+ */
 export async function startStandInModel() {
-  const state = { mode: 'ok', requests: [] };
+  const state = { mode: 'ok', requests: [], stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
   const server = createServer(async (req, res) => {
     const body = await readJson(req);
     state.requests.push(body);
@@ -127,8 +130,8 @@ export async function startStandInModel() {
       type: 'message',
       role: 'assistant',
       model: 'stand-in',
-      content: [{ type: 'text', text: 'Stand-in answer: yes, we install EV chargers.' }],
-      stop_reason: 'end_turn',
+      content: state.text ? [{ type: 'text', text: state.text }] : [],
+      stop_reason: state.stopReason,
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 }
     }));
