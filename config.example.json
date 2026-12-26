@@ -24,12 +24,16 @@
   "channels": {
     "whatsapp": {
       "enabled": false,
-      "sessionDir": "/Users/shanewarehime/.phoenix-echo/whatsapp-session"
+      "sessionDir": "/Users/shanewarehime/.phoenix-echo/whatsapp-session",
+      "allowedGroupIds": []
     },
     "telegram": {
       "enabled": false,
       "botToken": "env:PHOENIX_TELEGRAM_BOT_TOKEN",
       "pollIntervalMs": 300
+    },
+    "miniApp": {
+      "enabled": true
     },
     "teams": {
       "enabled": false,

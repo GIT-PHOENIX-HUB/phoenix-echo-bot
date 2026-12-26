@@ -2,6 +2,7 @@ import { readFile } from 'fs/promises';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { resolve } from 'path';
+import { normalizeWhatsAppGroupIds } from './channels/whatsapp-policy.js';
 
 const DEFAULT_CONFIG = {
   gateway: {
@@ -32,12 +33,16 @@ const DEFAULT_CONFIG = {
   channels: {
     whatsapp: {
       enabled: false,
-      sessionDir: '~/.phoenix-echo/whatsapp-session'
+      sessionDir: '~/.phoenix-echo/whatsapp-session',
+      allowedGroupIds: []
     },
     telegram: {
       enabled: false,
       botToken: '',
       pollIntervalMs: 300
+    },
+    miniApp: {
+      enabled: true
     },
     teams: {
       enabled: false,
@@ -220,6 +225,12 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_AUTH_MODE) {
     config.gateway.auth.mode = process.env.PHOENIX_AUTH_MODE;
   }
+  if (process.env.PHOENIX_WHATSAPP_ENABLED) {
+    config.channels.whatsapp.enabled = process.env.PHOENIX_WHATSAPP_ENABLED === 'true';
+  }
+  if (process.env.PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS !== undefined) {
+    config.channels.whatsapp.allowedGroupIds = process.env.PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS;
+  }
   if (process.env.PHOENIX_TELEGRAM_ENABLED) {
     config.channels.telegram.enabled = process.env.PHOENIX_TELEGRAM_ENABLED === 'true';
   }
@@ -228,6 +239,9 @@ export async function loadConfig(options = {}) {
   }
   if (process.env.PHOENIX_TELEGRAM_POLL_INTERVAL_MS) {
     config.channels.telegram.pollIntervalMs = Number(process.env.PHOENIX_TELEGRAM_POLL_INTERVAL_MS);
+  }
+  if (process.env.PHOENIX_MINIAPP_ENABLED) {
+    config.channels.miniApp.enabled = process.env.PHOENIX_MINIAPP_ENABLED === 'true';
   }
   if (process.env.PHOENIX_TEAMS_ENABLED) {
     config.channels.teams.enabled = process.env.PHOENIX_TEAMS_ENABLED === 'true';
@@ -275,12 +289,18 @@ export async function loadConfig(options = {}) {
   if (!isObject(config.channels.telegram)) {
     config.channels.telegram = { ...DEFAULT_CONFIG.channels.telegram };
   }
+  if (!isObject(config.channels.miniApp)) {
+    config.channels.miniApp = { ...DEFAULT_CONFIG.channels.miniApp };
+  }
   if (!isObject(config.channels.teams)) {
     config.channels.teams = { ...DEFAULT_CONFIG.channels.teams };
   }
   config.channels.whatsapp.enabled = config.channels.whatsapp.enabled === true;
   config.channels.whatsapp.sessionDir = resolve(
     expandHome(config.channels.whatsapp.sessionDir || DEFAULT_CONFIG.channels.whatsapp.sessionDir)
+  );
+  config.channels.whatsapp.allowedGroupIds = normalizeWhatsAppGroupIds(
+    config.channels.whatsapp.allowedGroupIds
   );
   config.channels.telegram.enabled = config.channels.telegram.enabled === true;
   config.channels.telegram.botToken = resolveEnvRef(config.channels.telegram.botToken || '');
@@ -289,6 +309,7 @@ export async function loadConfig(options = {}) {
     Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
       ? Math.max(100, Math.floor(pollIntervalMs))
       : DEFAULT_CONFIG.channels.telegram.pollIntervalMs;
+  config.channels.miniApp.enabled = config.channels.miniApp.enabled !== false;
   config.channels.teams.enabled = config.channels.teams.enabled === true;
   config.channels.teams.appId = resolveEnvRef(config.channels.teams.appId || '');
   config.channels.teams.appPassword = resolveEnvRef(config.channels.teams.appPassword || '');
