@@ -22,14 +22,14 @@ export ANTHROPIC_AUTH_TOKEN=your-oauth-access-token
 # Optional: pin workspace for deterministic session recovery
 export PHOENIX_WORKSPACE="/absolute/path/to/workspace"
 
-# Optional: protect API/WS with a gateway token
-export PHOENIX_GATEWAY_TOKEN="<your-gateway-token>"
+# Opens the staff side (API, pages, WebSocket). Without it only customers are served.
+export PHOENIX_GATEWAY_TOKEN="$(openssl rand -hex 32)"
 
 # Start the gateway
 npm start
 ```
 
-Then open http://localhost:18790 for the webchat interface.
+Then open http://localhost:18790 for the webchat interface. The browser asks for a name and password: any name, and the token.
 
 ## Checks
 
@@ -59,7 +59,7 @@ phoenix-echo-gateway/
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /health` | Health check |
+| `GET /health` | Says the bot is up; details with the gateway token |
 | `POST /api/chat` | Send message (REST) |
 | `WS /ws` | WebSocket chat |
 | `GET /api/channels/status` | Channel runtime status |
@@ -71,7 +71,7 @@ Environment variables:
 - `PHOENIX_PORT` — Server port (default: 18790)
 - `PHOENIX_BIND` — Bind address (default: 127.0.0.1)
 - `PHOENIX_WORKSPACE` — Workspace directory (default: gateway project root)
-- `PHOENIX_GATEWAY_TOKEN` — If set, `/api/*` and `WS /ws` require this token
+- `PHOENIX_GATEWAY_TOKEN` — Opens `/api/*`, the staff pages and `WS /ws`. Missing, a placeholder or under 24 characters: they stay closed (`runbooks/ROTATE-GATEWAY-TOKEN.md`)
 - `ANTHROPIC_AUTH_TOKEN` — OAuth bearer token (preferred)
 - `PHOENIX_AUTH_PROFILE_PATH` — Path to Anthropic OAuth profile JSON (default: `~/.phoenix-echo/auth-profiles.json`)
 - `PHOENIX_ANTHROPIC_PROFILE` — Preferred profile key (default: `anthropic:default`)
@@ -88,12 +88,12 @@ Environment variables:
 - `PHOENIX_TEAMS_ENABLED` — enable Teams channel (`true|false`)
 - `PHOENIX_TEAMS_APP_ID` — Teams Bot App ID
 - `PHOENIX_TEAMS_APP_PASSWORD` — Teams Bot secret/password
-- `PHOENIX_TEAMS_APP_TENANT_ID` — Teams tenant ID
+- `PHOENIX_TEAMS_APP_TENANT_ID` — Our Teams tenant ID. Only its members get the staff assistant; unset, nobody does
 - `PHOENIX_TEAMS_SERVICE_URL` — Teams service URL for proactive messaging
 
 ## Security Hardening (v1.0.0)
 
-- Optional gateway token auth for API + WebSocket.
+- The staff side (API, pages, WebSocket) is closed until a gateway token is set.
 - Correlation IDs (`x-request-id`) for HTTP flows.
 - Model request retry with exponential backoff for transient provider failures.
 - Workspace boundary enforcement for `read/write/list/search`.

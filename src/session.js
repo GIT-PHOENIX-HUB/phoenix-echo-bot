@@ -8,6 +8,7 @@
 import { readFile, appendFile, mkdir, readdir, writeFile, stat, rename } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
+import { PRIVATE_DIR, PRIVATE_FILE } from './private-files.js';
 
 function blockToText(block) {
   if (!block || typeof block !== 'object') {
@@ -70,7 +71,7 @@ export class SessionManager {
   async ensureDir() {
     if (this._dirEnsured) return;
     if (!this._dirEnsurePromise) {
-      this._dirEnsurePromise = mkdir(this.sessionsDir, { recursive: true })
+      this._dirEnsurePromise = mkdir(this.sessionsDir, { recursive: true, mode: PRIVATE_DIR })
         .then(() => { this._dirEnsured = true; })
         .catch((err) => { this._dirEnsurePromise = null; throw err; });
     }
@@ -147,7 +148,7 @@ export class SessionManager {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
     const line = JSON.stringify(message) + '\n';
-    await appendFile(path, line, 'utf-8');
+    await appendFile(path, line, { encoding: 'utf-8', mode: PRIVATE_FILE });
   }
 
   /**
@@ -159,7 +160,7 @@ export class SessionManager {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
     const content = messages.map(m => JSON.stringify(m)).join('\n') + '\n';
-    await writeFile(path, content, 'utf-8');
+    await writeFile(path, content, { encoding: 'utf-8', mode: PRIVATE_FILE });
   }
 
   /**
@@ -397,7 +398,7 @@ export class SessionManager {
     };
 
     const checkpointPath = this.getCheckpointPath(sessionId);
-    await writeFile(checkpointPath, JSON.stringify(payload, null, 2), 'utf-8');
+    await writeFile(checkpointPath, JSON.stringify(payload, null, 2), { encoding: 'utf-8', mode: PRIVATE_FILE });
     return payload;
   }
 

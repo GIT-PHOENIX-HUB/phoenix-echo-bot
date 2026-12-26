@@ -1,5 +1,10 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { envelope } from './contracts/rest-contracts.js';
+import { hasTokenInAddress, tokenFromBrowserSignIn, tokenFromHeaders } from './gateway-token.js';
+
+// The same words whether the token is wrong or none was ever set: only the log says which.
+const NOT_SIGNED_IN = 'Unauthorized: invalid gateway token';
+const TOKEN_IN_ADDRESS = '. A token in the web address is not read. Send it in the X-Phoenix-Token header';
 
 // The only Mini App routes a customer can reach with a Telegram signature.
 const CUSTOMER_ROUTES = new Set(['/miniapp/submit', '/miniapp/chat']);
@@ -107,12 +112,12 @@ export function telegramUserFrom(initData) {
 /**
  * Sign-in for every /api route: Teams signs its own webhook, customer routes need
  * a signed Telegram user and nothing else will do, the rest need the gateway token.
+ * With no good token set, `hasValidGatewayToken` is never true and the rest stay closed.
  */
 export function createApiAuthMiddleware({
   teamsRouteEnabled,
   miniAppEnabled,
   botToken,
-  isGatewayTokenRequired,
   hasValidGatewayToken,
   onReject = () => {}
 }) {
@@ -129,9 +134,11 @@ export function createApiAuthMiddleware({
       miniAppEnabled,
       miniAppAuthenticated
     })) {
+      req.accessChecked = true;
       return next();
     }
-    if (!customerRoute && (!isGatewayTokenRequired() || hasValidGatewayToken(req))) {
+    if (!customerRoute && hasValidGatewayToken(req)) {
+      req.accessChecked = true;
       return next();
     }
 
@@ -140,8 +147,22 @@ export function createApiAuthMiddleware({
       success: false,
       error: customerRoute
         ? 'Valid Telegram init data is required'
-        : 'Unauthorized: invalid gateway token',
+        : NOT_SIGNED_IN + (hasTokenInAddress(req) ? TOKEN_IN_ADDRESS : ''),
       requestId: req.requestId
     }));
+  };
+}
+
+/**
+ * Sign-in for everything outside /api, so the staff pages. A new page is closed until someone
+ * decides otherwise. A browser cannot send our header when it opens a page, so it asks for the
+ * token as a password, with any name.
+ */
+export function createStaffPageMiddleware({ accepts, onReject = () => {} }) {
+  return (req, res, next) => {
+    if (req.accessChecked || accepts(tokenFromHeaders(req)) || accepts(tokenFromBrowserSignIn(req))) return next();
+    onReject(req, 'staff_page_reject');
+    res.setHeader('WWW-Authenticate', 'Basic realm="Phoenix Electric staff", charset="UTF-8"');
+    return res.status(401).type('text').send(NOT_SIGNED_IN);
   };
 }

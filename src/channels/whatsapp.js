@@ -235,7 +235,7 @@ export class WhatsAppChannel {
    */
   async start() {
     logger.info('Starting WhatsApp client...');
-    await mkdir(this.sessionDir, { recursive: true });
+    await mkdir(this.sessionDir, { recursive: true, mode: 0o700 });
     await access(this.sessionDir, fsConstants.R_OK | fsConstants.W_OK);
 
     try {

@@ -36,7 +36,8 @@ The integration layer between the Telegram Mini App (`phoenix-electric-miniapp`)
 ## Saved requests
 `<workspace>/.phoenix-intake/requests.jsonl` holds every request in full: name, phone, address, problem, times
 and reference number, plus Telegram and WhatsApp messages the assistant could not read. It holds customer
-information. Only the account that runs the bot can open it. Each request is one line with
+information. Only the account that runs the bot can open it, like the conversations and the log. The bot puts this right at each
+start, and says so in the log when it cannot. Each request is one line with
 `"event":"request"`. A later line with the same `key` and `"event":"alerted"` means staff were told.
 
 ## Staff alerts
@@ -45,7 +46,7 @@ on, and the bot must be a member of that chat. **Blank means off, and then custo
 
 - Startup: the log says `STAFF ALERTS ARE NOT WORKING` with the reason, and the banner says so too.
 - A failed alert is retried until it is delivered, also after a restart.
-- Undelivered count: `staffAlerts` in `/health` (counts only) and in `/api/channels/status` (with the reason).
+- Undelivered count, both with the gateway token: `staffAlerts` in `/health` (counts only) and in `/api/channels/status` (with the reason).
 - Everyone in that chat sees customer names, numbers and addresses, so keep it to staff.
 - Turning alerts on also sends every saved request that nobody was told about.
 

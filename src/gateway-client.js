@@ -92,11 +92,8 @@ export class GatewayClient {
       // Dynamic import to handle environments where ws may not be available
       const { default: WebSocket } = await import('ws');
 
-      const wsUrl = this.token
-        ? `${this.url}?token=${encodeURIComponent(this.token)}`
-        : this.url;
-
-      this._ws = new WebSocket(wsUrl);
+      // In a header, never in the address: addresses end up in logs.
+      this._ws = new WebSocket(this.url, this.token ? { headers: { 'X-Phoenix-Token': this.token } } : {});
 
       this._ws.on('open', () => {
         logger.info('Gateway connection established', { url: this.url });
@@ -106,7 +103,7 @@ export class GatewayClient {
         this._updateState('OPEN');
         this._startHeartbeat();
 
-        // Send auth message if token is provided and not in URL
+        // The same token as a first message, in case something in between drops the header
         if (this.token) {
           this._send({ type: 'auth', token: this.token });
         }

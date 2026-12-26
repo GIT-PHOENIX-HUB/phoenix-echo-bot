@@ -107,6 +107,35 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
   };
 }
 
+/**
+ * Teams is for our own staff. `message.staffProblem` is null for a member of our tenant, and otherwise
+ * says why not (see teams-adapter.js). Anyone else never reaches the assistant.
+ */
+export function createTeamsMessageHandler(handleMessage, { passToStaff } = {}) {
+  return async (message) => {
+    let answer;
+    if (message.staffProblem === null) {
+      answer = await handleMessage(`teams-${message.conversationId}`, message.text, {
+        source: 'teams',
+        audience: 'operator',
+        from: message.fromName,
+        conversationId: message.conversationId
+      });
+    } else {
+      const level = dangerLevelOfAll(message.text);
+      if (level !== 'none') {
+        void passToStaff?.({
+          channel: 'Teams', chatId: message.conversationId, messageId: message.messageId, what: STAFF_NOTE[level],
+          name: message.fromName, text: message.text
+        });
+      }
+      answer = `${warningFor(level) || DANGER_LINE}\n\nThis assistant is for Phoenix Electric staff. Please call us at ${OFFICE_PHONE}.`;
+    }
+    await message.reply?.(answer);
+    return answer;
+  };
+}
+
 /** The WhatsApp channel ignores the return value, so this one does the reply. */
 export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler, limits, openMessages } = {}) {
   const handle = async (message, track) => {

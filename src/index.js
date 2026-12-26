@@ -7,7 +7,7 @@
  * - session recovery API (list/load/create)
  * - crash-safe checkpoints per session
  * - real session switching support over WebSocket
- * - optional gateway token auth for API + WS
+ * - the staff side (API, pages, WS) stays closed until a gateway token is set
  * - correlation IDs in logs and responses
  */
 
@@ -15,7 +15,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'http';
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
 import { readdir, stat } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
@@ -26,7 +26,7 @@ import { loadSystemPrompt } from './prompt.js';
 import { tools, executeToolCall, configureToolRuntime } from './tools.js';
 import { resolveAnthropicAuth } from './auth.js';
 import { loadConfig, createConfigWatcher } from './config.js';
-import { configureDefaultLogger, getDefaultLogger } from './logger.js';
+import { configureDefaultLogger, getDefaultLogger, hideInLogs } from './logger.js';
 import { MessageRouter } from './message-router.js';
 import { TeamsAdapter } from './adapters/teams-adapter.js';
 import { TelegramAdapter } from './adapters/telegram-adapter.js';
@@ -42,8 +42,10 @@ import { createMediaHandler, createStaffDesk, createStaffSender } from './custom
 import { DANGER_LINE, dangerLevel } from './emergency.js';
 import { OFFICE_PHONE } from './office.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
-import { createApiAuthMiddleware, enabledMiniAppLaunchUrl, validateTelegramInitData } from './http-auth.js';
-import { createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
+import { createApiAuthMiddleware, createStaffPageMiddleware, enabledMiniAppLaunchUrl, validateTelegramInitData } from './http-auth.js';
+import { createGatewayGate, hasTokenInAddress, tokenFromHeaders } from './gateway-token.js';
+import { lockPrivateFiles } from './private-files.js';
+import { createTeamsMessageHandler, createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
 import { CUSTOMER_PROMPT, recentCustomerHistory } from './customer-prompt.js';
 import { envelope } from './contracts/rest-contracts.js';
 import { loadRunbookOverview } from './runbooks.js';
@@ -79,11 +81,24 @@ configureDefaultLogger({
 
 // Initialize logger
 const logger = getDefaultLogger();
+const getGatewayToken = () => String(config?.gateway?.auth?.token || '').trim();
+hideInLogs(() => [getGatewayToken()]);
+const gatewayGate = createGatewayGate(getGatewayToken);
+
+/** At the start and after each reload of the config file. */
+function reportGatewayToken() {
+  const problem = gatewayGate.problem();
+  if (problem) {
+    logger.critical(`STAFF ROUTES ARE CLOSED: PHOENIX_GATEWAY_TOKEN ${problem}. Customers are still served. `
+      + 'How to make a token: runbooks/ROTATE-GATEWAY-TOKEN.md');
+  }
+}
 logger.info('Phoenix Echo Gateway starting', { 
   version: '1.0.0',
   workspace: config.workspace,
   configPath 
 });
+reportGatewayToken();
 
 const PORT = config.gateway.port;
 const BIND = String(config.gateway.bind || '127.0.0.1').trim();
@@ -104,6 +119,7 @@ configWatcher.on('reload', (newConfig) => {
     bind: newConfig.gateway.bind,
     logLevel: newConfig.logging.level 
   });
+  reportGatewayToken();
   if (newConfig.gateway.port !== PORT) {
     logger.warn('gateway_port_change_detected_restart_required', {
       activePort: PORT,
@@ -150,39 +166,9 @@ function logEvent(level, event, meta = {}) {
   }
 }
 
-function safeTokenEquals(provided, expected) {
-  const left = Buffer.from(String(provided || ''));
-  const right = Buffer.from(String(expected || ''));
-  if (left.length !== right.length || right.length === 0) {
-    return false;
-  }
-  return timingSafeEqual(left, right);
-}
-
-function getGatewayToken() {
-  return String(config?.gateway?.auth?.token || '').trim();
-}
-
-function isGatewayTokenRequired() {
-  return getGatewayToken().length > 0;
-}
-
-function extractGatewayToken(req) {
-  const xToken = String(req.headers['x-phoenix-token'] || '').trim();
-  const authHeader = String(req.headers.authorization || '').trim();
-  const bearer = authHeader.toLowerCase().startsWith('bearer ')
-    ? authHeader.slice(7).trim()
-    : '';
-
-  let queryToken = '';
-  try {
-    const parsed = new URL(req.url || '/', 'http://localhost');
-    queryToken = String(parsed.searchParams.get('token') || '').trim();
-  } catch {
-    queryToken = '';
-  }
-
-  return xToken || bearer || queryToken;
+/** The log says that it happened, never the address itself. */
+function noteTokenInAddress(req, details = {}) {
+  if (hasTokenInAddress(req)) logEvent('warn', 'token_in_address_refused', { ...details, use: 'the X-Phoenix-Token header' });
 }
 
 function normalizeSessionId(value) {
@@ -303,17 +289,8 @@ let teamsAdapter = null;
 const teamsConfig = config.channels?.teams || { enabled: false };
 if (teamsConfig.enabled && teamsConfig.appId) {
   try {
-    teamsAdapter = new TeamsAdapter(teamsConfig, async (message) => {
-      const sessionId = `teams-${message.conversationId}`;
-      const response = await handleMessage(sessionId, message.text, {
-        source: 'teams',
-        from: message.fromName,
-        conversationId: message.conversationId
-      });
-      if (message.reply) {
-        await message.reply(response);
-      }
-      return response;
+    teamsAdapter = new TeamsAdapter(teamsConfig, createTeamsMessageHandler(handleMessage, { passToStaff }), {
+      tenantId: () => channelSettings('teams')().appTenantId
     });
     messageRouter.registerAdapter('teams', teamsAdapter);
     logger.info('Teams adapter initialized and registered');
@@ -376,7 +353,7 @@ cronScheduler.registerHandler('systemEvent', async (job, payload) => {
 cronScheduler.registerHandler('agentTurn', async (job, payload) => {
   logger.info('Executing agentTurn job', { jobId: job.id, sessionId: payload.sessionId });
   return await handleMessage(payload.sessionId, payload.message, {
-    source: 'cron', jobId: job.id, jobName: job.name
+    audience: 'operator', source: 'cron', jobId: job.id, jobName: job.name
   });
 });
 
@@ -405,7 +382,7 @@ if (config.cron?.enabled && cronJobs.length > 0) {
 
 if (config.cron?.enableOvernightIntel === true) {
   createOvernightIntelJobs(cronScheduler, async (sessionId, message) => {
-    return await handleMessage(sessionId, message);
+    return await handleMessage(sessionId, message, { audience: 'operator', source: 'cron' });
   });
 }
 
@@ -422,14 +399,13 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '1mb' }));
 app.use((error, req, res, next) => {
-  if (error?.type !== 'entity.parse.failed' && error?.type !== 'entity.too.large') return next(error);
+  if (error?.type !== 'entity.parse.failed' && error?.type !== 'entity.too.large') return next(error); // answered at the end
   return res.status(error.status).json(envelope({
     success: false,
     error: error.status === 413 ? 'Request body is too large' : 'Request body is not valid JSON',
     requestId: req.requestId
   }));
 });
-app.use(express.static(join(PROJECT_ROOT, 'public')));
 
 // Rate limiting (protects AI spend + reduces abuse). WebSocket message-rate should be handled separately.
 // A danger message in the app chat always gets through. Past the customer limits it costs no AI call.
@@ -490,28 +466,32 @@ app.use('/api', generalApiLimiter);
 app.use('/api/chat', chatLimiter);
 const teamsRouteHandler = teamsAdapter ? teamsAdapter.createRouteHandler() : null;
 
-app.use('/api', createApiAuthMiddleware({
-  teamsRouteEnabled: Boolean(teamsRouteHandler),
-  miniAppEnabled: miniAppConfig.enabled,
-  botToken: telegramConfig.botToken,
-  isGatewayTokenRequired,
-  hasValidGatewayToken: (req) => safeTokenEquals(extractGatewayToken(req), getGatewayToken()),
-  onReject: (req, event) => logEvent('warn', event, {
+const logReject = (req, event) => {
+  logEvent('warn', event, {
     requestId: req.requestId,
     path: req.path,
     method: req.method,
     remote: req.socket?.remoteAddress || null
-  })
+  });
+  noteTokenInAddress(req, { requestId: req.requestId });
+};
+app.use('/api', createApiAuthMiddleware({
+  teamsRouteEnabled: Boolean(teamsRouteHandler),
+  miniAppEnabled: miniAppConfig.enabled,
+  botToken: telegramConfig.botToken,
+  hasValidGatewayToken: (req) => gatewayGate.accepts(tokenFromHeaders(req)),
+  onReject: logReject
 }));
 
-// /health needs no sign-in, so it carries counts only.
-function publicStaffAlertStatus() {
+// The reason staff alerts do not work is in /api/channels/status. Here only the counts.
+function staffAlertCounts() {
   const { configured, undelivered } = staffAlerts.status();
   return { configured, undelivered };
 }
 
-// Health check
+// Health check. A stranger hears only that the bot is up; the details are for staff.
 app.get('/health', async (req, res) => {
+  if (!gatewayGate.accepts(tokenFromHeaders(req))) return res.json({ status: 'ok' });
   try {
     const sessions = await sessionManager.list();
     res.json({
@@ -524,8 +504,8 @@ app.get('/health', async (req, res) => {
       sessionCount: sessions.length,
       authMode: authConfig.authMode,
       authSource: authConfig.authSource,
-      gatewayAuthRequired: isGatewayTokenRequired(),
-      staffAlerts: publicStaffAlertStatus(),
+      gatewayAuthRequired: true,
+      staffAlerts: staffAlertCounts(),
       requestId: req.requestId
     });
   } catch (error) {
@@ -537,6 +517,10 @@ app.get('/health', async (req, res) => {
     });
   }
 });
+
+// Everything that is not /health or /api is for staff, new pages too.
+app.use(createStaffPageMiddleware({ accepts: gatewayGate.accepts, onReject: logReject }));
+app.use(express.static(join(PROJECT_ROOT, 'public')));
 
 // Dashboard route
 app.get('/dashboard', (req, res) => {
@@ -734,7 +718,7 @@ async function getDashboardOverview(limit = 10) {
       model,
       bind: BIND,
       port: PORT,
-      authRequired: isGatewayTokenRequired(),
+      authRequired: true,
       workspace: WORKSPACE
     },
     sessions: {
@@ -1077,13 +1061,22 @@ app.post('/api/chat', async (req, res) => {
     const safeSessionId = normalizeSessionId(sessionId);
     const response = await handleMessage(safeSessionId, String(message), {
       requestId: req.requestId,
-      channel: 'http'
+      channel: 'http',
+      audience: 'operator'
     });
     res.json({ response, sessionId: safeSessionId, requestId: req.requestId });
   } catch (error) {
     logEvent('error', 'chat_error', { requestId: req.requestId, message: error.message });
     res.status(500).json({ error: error.message, requestId: req.requestId });
   }
+});
+
+// Last. An error is answered in plain words, without internals.
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = error.status >= 400 && error.status < 500 ? error.status : 500;
+  logEvent(status === 500 ? 'error' : 'warn', 'request_failed', { requestId: req.requestId, status, message: error.message });
+  return res.status(status).json(envelope({ success: false, error: 'The request could not be handled', requestId: req.requestId }));
 });
 
 async function sendSessionState(ws, sessionId) {
@@ -1255,44 +1248,41 @@ process.on('SIGINT', () => {
 wss.on('connection', (ws, req) => {
   const socketId = randomUUID();
   const remote = req.socket?.remoteAddress || null;
-  const requiresGatewayToken = isGatewayTokenRequired();
-  let authenticated = !requiresGatewayToken;
-  if (requiresGatewayToken) {
-    // Backward-compat: allow non-browser clients to authenticate via headers or legacy ?token=
-    const token = extractGatewayToken(req);
-    if (safeTokenEquals(token, getGatewayToken())) {
-      authenticated = true;
-    }
-  }
+  // Checked again for every message: a token taken away in the config file closes open sockets too.
+  let signedInWith = tokenFromHeaders(req);
+  const isSignedIn = () => gatewayGate.accepts(signedInWith);
+  noteTokenInAddress(req, { socketId });
 
-  logEvent('info', 'ws_connected', { socketId, remote, authenticated });
+  logEvent('info', 'ws_connected', { socketId, remote, authenticated: isSignedIn() });
+  // An error on one socket is only that socket's.
+  ws.on('error', (error) => logEvent('warn', 'ws_error', { socketId, message: error.message }));
   let sessionId = 'main';
   activeSessionIds.add(sessionId);
 
   ws.on('message', async (data) => {
     const requestId = randomUUID();
     try {
-      const msg = JSON.parse(data.toString());
+      let msg = null;
+      // What was sent is never repeated, in an answer or in the log.
+      try { msg = JSON.parse(data.toString()); } catch { /* answered below */ }
 
-      if (msg.type === 'auth') {
-        if (requiresGatewayToken && !authenticated) {
-          const provided = String(msg.token || '').trim();
-          if (safeTokenEquals(provided, getGatewayToken())) {
-            authenticated = true;
-            ws.send(JSON.stringify({ type: 'auth', status: 'ok' }));
-          } else {
-            logEvent('warn', 'ws_auth_reject', { socketId, remote });
-            ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized: invalid gateway token' }));
-            ws.close(1008, 'Unauthorized');
-          }
+      if (!isSignedIn()) {
+        if (msg?.type === 'auth') signedInWith = String(msg.token || '').trim();
+        if (isSignedIn()) {
+          ws.send(JSON.stringify({ type: 'auth', status: 'ok' }));
+          return;
         }
+        logEvent('warn', 'ws_auth_reject', { socketId, remote });
+        ws.send(JSON.stringify({
+          type: 'error',
+          message: `Unauthorized: ${msg?.type === 'auth' ? 'invalid gateway token' : 'authentication required'}`
+        }));
+        ws.close(1008, 'Unauthorized');
         return;
       }
-
-      if (requiresGatewayToken && !authenticated) {
-        logEvent('warn', 'ws_auth_reject', { socketId, remote });
-        ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized: authentication required' }));
-        ws.close(1008, 'Unauthorized');
+      if (msg?.type === 'auth') return;
+      if (!msg || typeof msg !== 'object') {
+        ws.send(JSON.stringify({ type: 'error', message: 'Message is not valid JSON' }));
         return;
       }
 
@@ -1371,6 +1361,7 @@ wss.on('connection', (ws, req) => {
         const response = await handleMessage(sessionId, String(msg.content), {
           requestId,
           channel: 'ws',
+          audience: 'operator',
           socketId
         });
         ws.send(
@@ -1432,7 +1423,7 @@ function normalizeModelContent(content) {
  * Handle incoming message - core agent loop
  */
 async function handleMessage(sessionId, userMessage, context = {}) {
-  if (context.audience !== 'customer') return answerMessage(sessionId, userMessage, context);
+  if (context.audience === 'operator') return answerMessage(sessionId, userMessage, context);
   // An error, so the channel gives the 911 line and staff get the message.
   if (isShuttingDown) throw new Error('The bot is stopping');
   return new Promise((resolve, reject) => {
@@ -1448,7 +1439,8 @@ async function answerMessage(sessionId, userMessage, context) {
   const safeSessionId = normalizeSessionId(sessionId);
   activeSessionIds.add(safeSessionId);
   const requestId = context.requestId || randomUUID();
-  const isCustomer = context.audience === 'customer';
+  // Tools are only for someone a caller has checked and called an operator. Nobody said: a customer.
+  const isCustomer = context.audience !== 'operator';
   logEvent('info', 'message_received', {
     requestId,
     sessionId: withoutPhone(safeSessionId),
@@ -1537,6 +1529,13 @@ async function answerMessage(sessionId, userMessage, context) {
   }
 }
 
+await lockPrivateFiles({
+  workspace: WORKSPACE,
+  whatsappDir: config.channels?.whatsapp?.sessionDir,
+  logFile: logger.logFile,
+  logger
+});
+
 // Start server
 server.listen(PORT, BIND, async () => {
   const sessions = await sessionManager.list();
@@ -1551,7 +1550,7 @@ server.listen(PORT, BIND, async () => {
 ║  Workspace: ${WORKSPACE.substring(0, 40)}...
 ║  Sessions:  ${sessions.length}                                           ║
 ║  Auth:      ${authConfig.authMode} (${authConfig.authSource.substring(0, 28)}...) ║
-║  Gate auth: ${isGatewayTokenRequired() ? 'required' : 'disabled'}                                      ║
+║  Staff side: ${gatewayGate.problem() ? 'CLOSED - SET PHOENIX_GATEWAY_TOKEN' : 'open with the token'}
 ║  Staff alerts: ${staffAlertProblem() ? 'OFF - NO PERSON IS TOLD ABOUT CUSTOMER REQUESTS' : 'on'}
 ║  Model:     ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929'}
 ╠═══════════════════════════════════════════════════════════╣
@@ -1563,4 +1562,4 @@ server.listen(PORT, BIND, async () => {
   `);
 });
 
-export { handleMessage, sessionManager };
+export { app, handleMessage, sessionManager };

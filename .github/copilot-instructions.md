@@ -93,7 +93,7 @@ phoenix-echo-gateway/
 
 | Variable | Purpose |
 |----------|---------|
-| `PHOENIX_GATEWAY_TOKEN` | Gateway auth token |
+| `PHOENIX_GATEWAY_TOKEN` | Gateway auth token. The staff side is closed without a good one |
 | `ANTHROPIC_AUTH_TOKEN` | Anthropic OAuth bearer token (preferred) |
 | `ANTHROPIC_API_KEY` | Anthropic API key (legacy fallback) |
 | `PHOENIX_WORKSPACE` | Workspace directory path |

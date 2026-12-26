@@ -22,8 +22,8 @@ that variable, otherwise `~/.phoenix-echo/config.json`. The checked-in `config-v
 ## Disable / rollback
 Read `configPath` from the startup log, set the channel's `enabled` flag to `false` in that exact
 file, and restart the bot. Confirm the adapter is absent from `/api/channels/status`; for the Mini
-App, confirm `/api/miniapp/health` returns 404. Include `X-Phoenix-Token` when gateway authentication
-is configured. Do not edit a checked-in template unless it is the logged active path.
+App, confirm `/api/miniapp/health` returns 404. Send `X-Phoenix-Token` with it: without the token
+these answer 401 (see `runbooks/ROTATE-GATEWAY-TOKEN.md`). Do not edit a checked-in template unless it is the logged active path.
 
 - Telegram, Teams and WhatsApp: each has its own `channels.<name>.enabled` flag.
 - Mini App HTTP routes: `channels.miniApp.enabled` is separate from Telegram polling; turn both off to

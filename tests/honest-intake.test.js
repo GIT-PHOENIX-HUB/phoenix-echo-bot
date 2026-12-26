@@ -268,7 +268,7 @@ describe('the running gateway with the runtime as it is today', () => {
       assert.match(answer.error, /\(720\) 441-7499/);
       assert.deepEqual([answer.data.received, answer.data.saved, answer.data.alerted], [false, true, false]);
       assert.equal((await status(other)).undelivered, 1);
-      assert.deepEqual((await (await fetch(`${other.url}/health`)).json()).staffAlerts, { configured: true, undelivered: 1 });
+      assert.deepEqual((await (await fetch(`${other.url}/health`, { headers: { 'X-Phoenix-Token': TEST_GATEWAY_TOKEN } })).json()).staffAlerts, { configured: true, undelivered: 1 });
       assert.match(other.output(), /STAFF ALERT NOT DELIVERED/);
       await other.close();
       telegram.state.failFor = [];
@@ -295,7 +295,7 @@ describe('the running gateway with the runtime as it is today', () => {
       try {
         await until(() => /STAFF ALERTS ARE NOT WORKING/.test(quiet.output()), 'the warning');
         assert.match(quiet.output(), reason);
-        assert.match(quiet.output(), /NO PERSON IS TOLD/);
+        await until(() => /NO PERSON IS TOLD/.test(quiet.output()), 'the start banner');
         const answer = await submit(fresh(fixtures.service_request), quiet);
         assert.deepEqual([answer.status, answer.data.received, answer.data.alerted], [503, false, false]);
         assert.equal((await saved(quiet))[0].request.phone, '(720) 555-0123');

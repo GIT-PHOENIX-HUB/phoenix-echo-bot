@@ -13,6 +13,11 @@ It talks to real customers, and its operator assistant can run commands on the h
 ## Safety lines in the code
 - A customer never gets tools or the workspace prompt. `audience: 'customer'` in
   `src/index.js` decides this; `src/channel-handlers.js` sets it. Unknown chats are customers.
+- Tools need `audience: 'operator'`, said by a caller that checked who is asking. Anything else, or nothing, is a customer.
+- The staff side is closed unless `PHOENIX_GATEWAY_TOKEN` is good (`src/gateway-token.js`). No exception for a request that looks
+  local, no token in a web address, and a stranger is never told what is missing. On Teams only members of our tenant are staff.
+- A new route, page, WebSocket message or channel event needs a line in `WHO_MAY_USE` (`tests/staff-access.test.js`): who may use it.
+- Files with conversations or customer details are written with `PRIVATE_DIR` and `PRIVATE_FILE` (`src/private-files.js`).
 - `src/customer-prompt.js` holds only facts already public in the mini app.
 - A customer route needs a real, fresh Telegram signature (`src/http-auth.js`).
 - Never tell a customer something was received unless the runtime gave a live answer with a receipt

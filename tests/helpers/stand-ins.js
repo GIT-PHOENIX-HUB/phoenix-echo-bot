@@ -2,7 +2,7 @@
  * Stand-ins for everything the bot talks to. Nothing here reaches a real
  * service, a real customer or a real phone.
  */
-import { createHmac } from 'node:crypto';
+import { createHmac, randomInt } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 export const BOT_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const TEST_BOT_TOKEN = '1234567890:stand-in-bot-token';
-export const TEST_GATEWAY_TOKEN = 'stand-in-gateway-token';
+export const TEST_GATEWAY_TOKEN = 'stand-in-gateway-token-only-for-tests';
 export const TEST_RUNTIME_TOKEN = 'stand-in-runtime-token';
 
 /** Sign Telegram init data the way Telegram does, for a made-up customer. */
@@ -219,11 +219,22 @@ export async function startStandInTelegram() {
   };
 }
 
-async function freePort() {
-  const server = createServer();
-  const port = await listen(server);
-  await new Promise((done) => server.close(done));
-  return port;
+/**
+ * From below the numbers the system hands out by itself (32768 and up on Linux). One of those can be
+ * taken by another test between this check and the moment the gateway starts on it.
+ */
+export async function freePort() {
+  for (;;) {
+    const port = randomInt(10_000, 32_000);
+    const server = createServer();
+    const free = await new Promise((done) => {
+      server.once('error', () => done(false));
+      server.listen(port, '127.0.0.1', () => done(true));
+    });
+    if (!free) continue;
+    await new Promise((done) => server.close(done));
+    return port;
+  }
 }
 
 /** Start the real gateway (src/index.js) pointed only at stand-ins. */

@@ -3,15 +3,38 @@
 **Ordered by Shane 2026-07-26** ("rotate") after three documentation setup blocks were found carrying
 example values shaped like a real token. Doc content is already corrected; this is the credential half.
 
+## Make a good token, and what happens without one
+```bash
+openssl rand -hex 32
+```
+Put the result in `PHOENIX_GATEWAY_TOKEN` on the host and restart. Use a new one for each host, and never a word or a phrase.
+
+The staff side stays **closed** while the token is missing, blank, only spaces, a placeholder from an example file or shorter
+than 24 characters:
+
+- Every staff route and page and the WebSocket answer 401, also to requests from the same computer. A web server in front of
+  the bot makes every request look local, so there is no exception.
+- Customers are still served: the app's signed routes, Telegram, WhatsApp and `/health`.
+- The log says `STAFF ROUTES ARE CLOSED: PHOENIX_GATEWAY_TOKEN ...` with the reason, never the value, at the start and after a
+  reload of the config file. The start banner says it too. The person who was refused is not told which it is.
+
+## How to send it
+- Programs: the header `X-Phoenix-Token: <token>` or `Authorization: Bearer <token>`.
+- The WebSocket: the same header, or a first message `{"type":"auth","token":"<token>"}`. A browser can only do the second.
+- A staff page such as `/dashboard` in a browser: the browser asks for a name and password. Any name; the token is the password.
+  That sign-in opens pages only, not `/api`.
+- **Never in a web address.** `?token=` is not read any more, because addresses end up in logs and browser history. The log then
+  says `token_in_address_refused`. A page or script on a host that still does this must change to one of the ways above.
+
 ## What this token protects
-The bot's internal gateway surface on `:18790` — `WS /ws` and `/api/*` except two independently
-authenticated groups:
+The bot's internal gateway surface on `:18790` — `WS /ws`, the staff pages and `/api/*` except two independently
+authenticated groups. `/health` tells anyone that the bot is up, and gives the details only with the token.
 
 - `/api/messages` is authenticated by the Microsoft Bot Framework adapter.
 - `/api/miniapp/submit` and `/api/miniapp/chat` bypass the gateway token only after Telegram init-data HMAC/freshness validation
   in this gateway; the Python runtime revalidates submissions. Their CORS preflight is also exempt.
 
-The gateway token is compared with `timingSafeEqual` (`src/index.js`), so rotation is a value swap, not a
+The gateway token is compared with `timingSafeEqual` (`src/gateway-token.js`), so rotation is a value swap, not a
 code change.
 
 ## GOOD NEWS — nothing in this repo has to change

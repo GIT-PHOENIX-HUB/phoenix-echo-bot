@@ -12,7 +12,7 @@ import { createStaffDesk } from '../src/customer-messages.js';
 import { DANGER_LINE, looksLikeEmergency } from '../src/emergency.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
 import { formatStaffNote } from '../src/miniapp-notify.js';
-import { signInitData, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
+import { TEST_GATEWAY_TOKEN, signInitData, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
 
 const HOUR = 60 * 60 * 1000;
 async function until(check, limitMs = 5000) {
@@ -398,7 +398,7 @@ describe('through the running gateway', () => {
   });
 
   test('the count shows in the operator status', async () => {
-    const response = await fetch(`${gateway.url}/api/channels/status`, { headers: { 'X-Phoenix-Token': 'stand-in-gateway-token' } });
+    const response = await fetch(`${gateway.url}/api/channels/status`, { headers: { 'X-Phoenix-Token': TEST_GATEWAY_TOKEN } });
     const { customerLimits } = await response.json();
     assert.equal(customerLimits.ceiling, 300);
     assert.ok(customerLimits.answered >= 4);

@@ -12,6 +12,13 @@
 import { appendFile, mkdir, readdir, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { dirname, join } from 'path';
+import { PRIVATE_DIR, PRIVATE_FILE } from './private-files.js';
+
+// Values that must never be written, wherever they come from. Read each time.
+let secrets = () => [];
+export function hideInLogs(getValues) {
+  secrets = getValues;
+}
 
 const LEVELS = {
   DEBUG: 10,
@@ -47,7 +54,7 @@ class Logger {
     
     const dir = dirname(this.logFile);
     if (!existsSync(dir)) {
-      await mkdir(dir, { recursive: true });
+      await mkdir(dir, { recursive: true, mode: PRIVATE_DIR });
     }
   }
 
@@ -90,7 +97,7 @@ class Logger {
       await this.ensureLogDir();
       await this.rotateIfNeeded();
       const path = this.getLogFilePath();
-      await appendFile(path, line + '\n', 'utf-8');
+      await appendFile(path, line + '\n', { encoding: 'utf-8', mode: PRIVATE_FILE });
     } catch (error) {
       // Fallback to console if file write fails
       console.error('[Logger] Failed to write to file:', error.message);
@@ -105,7 +112,10 @@ class Logger {
       message,
       ...context
     };
-    return JSON.stringify(payload);
+    let line = JSON.stringify(payload);
+    // Anything shorter would blank out ordinary words.
+    for (const secret of secrets()) if (secret?.length >= 8) line = line.replaceAll(secret, '[hidden]');
+    return line;
   }
 
   log(level, levelName, message, context = {}) {
