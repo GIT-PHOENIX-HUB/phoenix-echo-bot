@@ -6,7 +6,8 @@
  * again within seconds. Telegram takes about 20 messages a minute into one group, so other
  * alerts are held to fewer than that and there is always room for danger.
  * After danger come the notes marked "please look", then the rest. Each of those two kinds
- * leaves some of every minute to the other, so neither can hold the other back.
+ * leaves some of every minute to the other, so neither can hold the other back. Within a kind
+ * people take turns, so one chat that sends a lot does not hold back another customer.
  * Logs carry the reference number only, never customer details.
  */
 
@@ -43,13 +44,14 @@ export class StaffAlerts {
    * @param {object} options
    * @param {(alert: object, others: object[]) => Promise<void>} options.send sends one note. `others` go in the same note.
    * @param {() => (string|null)} options.problem why alerts cannot work right now, or null
+   * @param {() => (string|null)} options.chatProblem what looks wrong with the staff chat. Only reported: an alert is always tried
    * @param {() => number} options.perMinute Telegram messages a minute for alerts that are not about danger
    */
   constructor({
-    send, problem = () => null, perMinute = () => ALERTS_PER_MINUTE, retryMs = RETRY_MS, dangerRetryMs = DANGER_RETRY_MS,
+    send, problem = () => null, chatProblem = () => null, perMinute = () => ALERTS_PER_MINUTE, retryMs = RETRY_MS, dangerRetryMs = DANGER_RETRY_MS,
     waitMs = 4000, sendTimeoutMs = SEND_TIMEOUT_MS, dangerTimeoutMs = DANGER_TIMEOUT_MS, minuteMs = 60_000
   }) {
-    Object.assign(this, { send, problem, perMinute, retryMs, dangerRetryMs, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
+    Object.assign(this, { send, problem, chatProblem, perMinute, retryMs, dangerRetryMs, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
     this.waiting = new Map();
     this.sentAt = []; // each Telegram message of the last minute: { at, look }
     this.groups = new Map(); // group -> when its last notes were started
@@ -78,6 +80,12 @@ export class StaffAlerts {
   /** Queue what an earlier run could not deliver. */
   restore(alerts) {
     for (const alert of alerts) this.enqueue(alert);
+    this.pump();
+  }
+
+  /** What was in the way may be gone, so nothing waits for its next try. */
+  retryNow() {
+    for (const entry of this.waiting.values()) entry.readyAt = 0;
     this.pump();
   }
 
@@ -121,9 +129,8 @@ export class StaffAlerts {
     }
     if (!holding) {
       const others = entries.filter(({ alert, sending }) => !alert.danger && !sending);
-      const look = inTurn(others.filter(({ alert }) => alert.look));
-      for (const kind of [look, others.filter(({ alert }) => !alert.look)]) {
-        for (const entry of kind) {
+      for (const kind of [others.filter(({ alert }) => alert.look), others.filter(({ alert }) => !alert.look)]) {
+        for (const entry of inTurn(kind)) {
           if (entry.sending) continue; // it went along with the one before
           const opensAt = this.roomAt(entry.alert);
           if (opensAt > now) {
@@ -239,7 +246,7 @@ export class StaffAlerts {
   }
 
   status() {
-    const problem = this.problem();
+    const problem = this.problem() || this.chatProblem();
     const since = [...this.waiting.values()].map(({ alert }) => alert.since).filter(Boolean).sort();
     return {
       configured: !problem,

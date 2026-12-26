@@ -366,12 +366,13 @@ describe('around the answer', () => {
     assert.deepEqual(sent.map((text) => text.includes(DANGER_LINE)), [false, false, true]);
   });
 
-  test('a menu answer to a command carries the line, because words after a command never reach the AI', async () => {
+  test('a menu answer to a command carries the line, because words after a command go to staff and never to the AI', async () => {
     for (const text of ['/start', '/terms', '/service', '/help', '/service it\'s going up the wall']) {
       const { send, replies } = channels.Telegram(async () => CALM);
       await send(text);
-      assert.equal(replies.length, 1);
-      once(replies[0], text);
+      // The words get an answer of their own.
+      assert.equal(replies.length, text.includes(' ') ? 2 : 1);
+      for (const reply of replies) once(reply, text);
     }
   });
 });

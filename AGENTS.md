@@ -46,6 +46,9 @@ It talks to real customers, and its operator assistant can run commands on the h
   staff before it is asked, and no limit may hold them back. Danger alerts go ahead of all others, then "please look" notes, then the rest. Staff are never limited.
 - Only a tool call continues the agent loop. Every other finish ends it (`src/finish-text.js`).
 - Customer names, numbers, addresses and messages never go in a log.
+- Never write the name of a Telegram bot in this repo. It is a required setting (`PHOENIX_TELEGRAM_BOT_USERNAME`), and Telegram stays off until the token belongs to it.
+- A message is the same one only by `uid` (`uidOf` in `src/adapters/telegram-adapter.js`), never by its number alone.
+- What is found about the staff chat (`chatProblem`) is reported and never holds back an alert.
 - Customer-facing errors never include internal details.
 
 ## Working here

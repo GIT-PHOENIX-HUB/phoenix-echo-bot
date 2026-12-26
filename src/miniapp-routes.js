@@ -494,9 +494,9 @@ export function registerMiniAppRoutes(app, deps = {}) {
     const warning = warningFor(danger);
     const answer = (response) => res.json(envelope({ data: { response, danger }, requestId }));
     if (tooLong) return answer(`${warning}\n\nThat message was too long for me to answer. Please call us at ${OFFICE_PHONE}.`);
-    // Too many in one minute, from this person or from their internet address. Never silence:
+    // Too many in one minute, from this person. Never silence:
     // the 911 line, and staff get what was turned away.
-    if (req.addressIsBusy || tooFast(person)) {
+    if (req.tooManyRequests || tooFast(person)) {
       if (danger !== 'none') return answer(danger === 'certain' ? SAFETY_FIRST : `${IF_NOW}\n\n${TOO_FAST_NOTICE}`);
       alertStaff(PAST_LIMIT);
       res.setHeader('Retry-After', '60');

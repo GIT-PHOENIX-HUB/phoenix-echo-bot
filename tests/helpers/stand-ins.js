@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 export const BOT_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const TEST_BOT_TOKEN = '1234567890:stand-in-bot-token';
+export const TEST_BOT_USERNAME = 'stand_in_test_bot';
 export const TEST_GATEWAY_TOKEN = 'stand-in-gateway-token-only-for-tests';
 export const TEST_RUNTIME_TOKEN = 'stand-in-runtime-token';
 
@@ -143,10 +144,12 @@ export async function startStandInModel() {
 
 /**
  * Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat.
+ * `username` is the name the token belongs to, and `membership` what the bot is in a chat ('member' unless set).
+ * `keepUntilConfirmed`: as the real one, bring each message again until the bot asks for the ones after it.
  * `failOnce` lists methods to refuse one time. `perMinute` limits how many messages one chat takes, as Telegram does for groups.
  */
 export async function startStandInTelegram() {
-  const state = { sent: [], forwarded: [], failFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1 };
+  const state = { sent: [], forwarded: [], failFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false };
   const taken = new Map();
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -172,8 +175,20 @@ export async function startStandInTelegram() {
       }
       taken.set(form.chat_id, [...recent, Date.now()]);
     }
-    if (method === 'getUpdates') {
-      result = state.updates.splice(0);
+    if (method === 'getMe') {
+      result = { id: 1234567890, is_bot: true, first_name: 'Stand-in', username: state.username };
+    } else if (method === 'getChat') {
+      result = { id: Number(form.chat_id), type: 'group' };
+    } else if (method === 'getChatMember') {
+      result = { status: state.membership[form.chat_id] || 'member', user: { id: Number(form.user_id) } };
+    } else if (method === 'getUpdates') {
+      state.polls += 1;
+      if (state.keepUntilConfirmed) {
+        state.updates = state.updates.filter((update) => update.update_id >= Number(form.offset || 0));
+        result = [...state.updates];
+      } else {
+        result = state.updates.splice(0);
+      }
       if (result.length === 0) await new Promise((done) => setTimeout(done, 50));
     } else if (method === 'getFile') {
       result = { file_path: 'voice/file.oga', file_size: 50 * 1024 * 1024 }; // too big, so nothing is downloaded
@@ -222,10 +237,11 @@ export async function startStandInTelegram() {
 /**
  * From below the numbers the system hands out by itself (32768 and up on Linux). One of those can be
  * taken by another test between this check and the moment the gateway starts on it.
+ * And above 10080, the highest number that fetch refuses to open.
  */
 export async function freePort() {
   for (;;) {
-    const port = randomInt(10_000, 32_000);
+    const port = randomInt(11_000, 32_000);
     const server = createServer();
     const free = await new Promise((done) => {
       server.once('error', () => done(false));
@@ -248,11 +264,13 @@ export async function startGateway({ runtimeUrl, modelUrl, env = {}, workspace }
       PATH: process.env.PATH,
       HOME: dir,
       PHOENIX_CONFIG_PATH: join(dir, 'no-config.json'),
+      PHOENIX_ENV_FILE: '', // never a real .env file of this computer
       PHOENIX_WORKSPACE: dir,
       PHOENIX_PORT: String(port),
       PHOENIX_LOG_FILE: join(dir, 'gateway.log'),
       PHOENIX_GATEWAY_TOKEN: TEST_GATEWAY_TOKEN,
       PHOENIX_TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+      PHOENIX_TELEGRAM_BOT_USERNAME: TEST_BOT_USERNAME,
       PHOENIX_MINIAPP_ENABLED: 'true',
       PHOENIX_RUNTIME_URL: runtimeUrl,
       PHOENIX_RUNTIME_TOKEN: TEST_RUNTIME_TOKEN,

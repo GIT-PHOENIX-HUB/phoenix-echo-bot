@@ -54,8 +54,9 @@ the same person there is counted separately; only the ceiling for everyone spans
   still answered, from a reserve of one fifth of the ceiling. So the most the AI is asked in a day is the ceiling plus a fifth.
 - The app chat also takes 30 questions a minute from one signed-in person (`channels.miniApp.chatPerMinute`, env
   `PHOENIX_MINIAPP_CHAT_PER_MINUTE`). Past it the person gets the 911 line and the office number, and staff get the message.
-  The same happens when their internet address has made more than 120 requests in a minute, whoever made them. A message
-  without a valid sign-in is refused there, and nothing of it is kept or passed on.
+  The same happens past 120 requests of any kind in a minute from that person. Staff with the token have their own 120.
+- Requests without a sign-in are counted for each internet address, apart from staff and signed-in customers there. Nothing of them is kept or
+  passed on. A WebSocket that sends more than 4 KB before it signs in is closed; after that a message may be 1 MB.
 - **Two levels of danger** (`src/danger-rules.js`). *Certain*: the full 911 message, and an urgent alert headed
   "POSSIBLE EMERGENCY: call now". *Possible*: the 911 line before the normal answer, and an ordinary staff copy headed
   "PLEASE LOOK: this may be about danger". Neither is held back by any limit above.
@@ -69,7 +70,9 @@ the same person there is counted separately; only the ceiling for everyone spans
   are not copied to the staff chat, so staff have to contact that customer.
 - **When the AI is down, takes longer than 40 seconds or gives nothing**, the customer gets the 911 line and the office number, and
   staff get the message. The first 5 an hour go in full, from everyone together. The rest come as a line each, one note a minute.
-- A Telegram message edited to say danger is handled as a new message. Other edits are left alone.
+- A Telegram message edited to say danger is handled as a new message. Other edits are left alone. An operator's edit never runs
+  anything: they are told to send it as a new message.
+- A Telegram message brought twice is answered once. The bot's own number, the message number, its time and its words together make it the same one.
 - Past a limit the person gets one message with the office number, then a short "In danger? Leave and call 911"
   line in English and Spanish every time. The AI is not asked. The app chat repeats the full message.
 - Staff get every message sent past a limit. The first goes at once, then one note a minute holds what everyone wrote.
@@ -89,6 +92,7 @@ the same person there is counted separately; only the ceiling for everyone spans
 - Danger goes ahead of everything and is tried again within seconds. Other alerts wait for it.
 - Then the notes marked "PLEASE LOOK", then all others. Each of these two kinds leaves about a quarter of every minute to the
   other, so a pile of one never stops the other.
+- Within each kind people take turns. A chat that sends a lot waits for itself: another customer's note goes in the next free place, about a minute at most.
 - Other alerts use at most 14 Telegram messages a minute (`channels.miniApp.staffAlertsPerMinute`, env
   `PHOENIX_STAFF_ALERTS_PER_MINUTE`), because Telegram takes about 20 into one group. A pile of photos arrives later, never lost.
 - Many danger messages from one person: three a minute go at once, the rest are gathered into a note every 15 seconds.

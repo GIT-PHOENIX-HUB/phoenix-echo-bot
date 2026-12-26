@@ -36,7 +36,8 @@ export function alertRules(request) {
     danger: level === 'certain',
     look: level === 'possible',
     cost: copiesFile(request) ? 2 : 1,
-    person: from,
+    // A form from the app has no chat, so its phone number tells people apart.
+    person: request?.chatId ? from : `form ${request?.phone}`,
     size: String(request?.text || '').length + 150
   };
   // Past the hourly number of notes for one chat, or in an outage of the assistant: saved in full, and only a line of it is sent.

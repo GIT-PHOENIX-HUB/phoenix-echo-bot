@@ -133,9 +133,14 @@ describe('through the running gateway', () => {
     assert.equal(sentTo(801).length, 1);
   });
 
-  test('a stranger uses up the address: a signed-in message is saved and passed on, an unsigned one is not', async () => {
+  test('a signed-in person past the limit: the message is saved and passed on. A stranger past theirs: nothing is kept', async () => {
     let last;
     for (let n = 0; n < 125; n += 1) last = await fetch(`${gateway.url}/api/miniapp/health`);
+    assert.equal(last.status, 429);
+    for (const id of [901, 903]) {
+      const headers = { 'X-Telegram-Init-Data': signInitData({ user: { id, first_name: 'Sample' } }) };
+      for (let n = 0; n < 125; n += 1) last = await fetch(`${gateway.url}/api/miniapp/submit`, { method: 'POST', headers });
+    }
     assert.equal(last.status, 429);
     const turnedAway = await chat(901, 'it is doing it again');
     assert.equal(turnedAway.status, 429);

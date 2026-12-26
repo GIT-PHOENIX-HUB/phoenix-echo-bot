@@ -19,6 +19,7 @@
     "telegram": {
       "enabled": true,
       "botToken": "env:TELEGRAM_BOT_TOKEN",
+      "botUsername": "env:PHOENIX_TELEGRAM_BOT_USERNAME",
       "pollIntervalMs": 300,
       "miniAppUrl": "env:PHOENIX_TELEGRAM_MINIAPP_URL"
     },

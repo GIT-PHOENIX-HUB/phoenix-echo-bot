@@ -11,8 +11,9 @@
  * - correlation IDs in logs and responses
  */
 
+import './env-file.js'; // first: other modules read their settings while they load
 import express from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'http';
 import { randomUUID } from 'crypto';
@@ -42,7 +43,7 @@ import { createMediaHandler, createStaffDesk, createStaffSender } from './custom
 import { DANGER_LINE, dangerLevel } from './emergency.js';
 import { OFFICE_PHONE } from './office.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
-import { createApiAuthMiddleware, createStaffPageMiddleware, enabledMiniAppLaunchUrl, validateTelegramInitData } from './http-auth.js';
+import { createApiAuthMiddleware, createStaffPageMiddleware, enabledMiniAppLaunchUrl, isCustomerRoute, telegramUserFrom, validateTelegramInitData } from './http-auth.js';
 import { createGatewayGate, hasTokenInAddress, tokenFromHeaders } from './gateway-token.js';
 import { lockPrivateFiles } from './private-files.js';
 import { createTeamsMessageHandler, createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
@@ -193,7 +194,9 @@ const sessionManager = new SessionManager(WORKSPACE);
 const app = express();
 app.set('trust proxy', 'loopback');
 const server = createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const WS_MAX_BYTES = 1024 * 1024; // the same as for other requests
+const WS_MAX_BEFORE_SIGN_IN = 4096; // everything together. Signing in takes less
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: WS_MAX_BYTES });
 
 configureToolRuntime({
   workspace: WORKSPACE,
@@ -210,12 +213,24 @@ const staffChatId = () => String(config.channels?.miniApp?.notifyChatId || '');
 function staffAlertProblem() {
   if (!staffChatId()) return 'PHOENIX_MINIAPP_NOTIFY_CHAT_ID is not set';
   if (!/^(-?\d{1,20}|@\w{4,})$/.test(staffChatId())) return 'PHOENIX_MINIAPP_NOTIFY_CHAT_ID is not a Telegram chat ID';
-  if (!messageRouter.adapters.get('telegram')?.isReady()) return 'Telegram is switched off or did not start';
-  return null;
+  return telegramProblem();
 }
+
+function telegramProblem() {
+  if (!telegramConfig.enabled) return 'Telegram is switched off';
+  if (!telegramConfig.botToken) return 'PHOENIX_TELEGRAM_BOT_TOKEN is not set';
+  const adapter = messageRouter.adapters.get('telegram');
+  return adapter ? adapter.problem : 'Telegram did not start';
+}
+
+// Found by checkStaffAlerts(). Kept apart from staffAlertProblem(): it can be out of date, so it is
+// reported and never a reason to hold back an alert.
+const NOT_CHECKED = 'the staff chat has not been checked yet';
+let staffChatProblem = NOT_CHECKED;
 
 const staffAlerts = new StaffAlerts({
   problem: staffAlertProblem,
+  chatProblem: () => staffChatProblem,
   perMinute: () => config.channels?.miniApp?.staffAlertsPerMinute,
   send: createStaffSender({
     staffChatId,
@@ -244,18 +259,27 @@ const mediaHandlerFor = (name) => createMediaHandler({
   isOperator: (chatId) => isOperatorChat(chatId, channelSettings(name)().operatorChatIds)
 });
 
-/** Say loudly at startup when customers can write in but no person would hear of it. */
+const CHECK_AGAIN_MS = 60_000;
+const CHECK_ON_MS = 5 * 60_000;
+let nextStaffCheck = null;
+let lastStaffReport = null;
+
+/** Say loudly when customers can write in but no person would hear of it: at the start, and whenever that changes. */
 async function checkStaffAlerts() {
+  clearTimeout(nextStaffCheck);
   const customersCanWrite = miniAppConfig.enabled || telegramConfig.enabled || whatsappConfig.enabled;
-  if (!customersCanWrite) return;
+  if (!customersCanWrite || isShuttingDown) return;
   let problem = staffAlertProblem();
   if (!problem) {
-    try {
-      await messageRouter.adapters.get('telegram').checkChat(staffChatId());
-    } catch (error) {
-      problem = `the bot cannot open the staff chat (${error.message})`;
-    }
+    staffChatProblem = await messageRouter.adapters.get('telegram').chatProblem(staffChatId());
+    problem = staffChatProblem;
   }
+  clearTimeout(nextStaffCheck); // another check may have run meanwhile
+  nextStaffCheck = setTimeout(() => void checkStaffAlerts(), problem ? CHECK_AGAIN_MS : CHECK_ON_MS);
+  nextStaffCheck.unref();
+  const report = problem || 'on';
+  if (report === lastStaffReport) return;
+  lastStaffReport = report;
   if (!problem) {
     logger.info('Staff alerts are on');
     return;
@@ -301,6 +325,8 @@ if (teamsConfig.enabled && teamsConfig.appId) {
 
 // Initialize Telegram adapter if configured (with voice support)
 const telegramConfig = config.channels?.telegram || { enabled: false };
+let telegramStarted = Promise.resolve();
+if (telegramConfig.enabled && !telegramConfig.botToken) logger.critical('TELEGRAM IS OFF: PHOENIX_TELEGRAM_BOT_TOKEN is not set');
 if (telegramConfig.enabled && telegramConfig.botToken) {
   try {
     const telegramAdapter = new TelegramAdapter({
@@ -313,7 +339,14 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
     }, createTelegramMessageHandler(handleMessage, channelSettings('telegram'), { passToStaff, limits: customerLimits, staffChatId }), {
       isStaff: isTelegramStaff,
+      isOperator: (chatId) => isOperatorChat(chatId, channelSettings('telegram')().operatorChatIds),
+      passToStaff,
       openMessages,
+      onReady: () => {
+        staffAlerts.retryNow();
+        void checkStaffAlerts();
+      },
+      onMembership: (chatId) => { if (chatId === staffChatId()) void checkStaffAlerts(); },
       mediaHandler: mediaHandlerFor('telegram'),
       // Without a key nothing is transcribed or paid for, so nothing is counted.
       claimVoice: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey
@@ -326,13 +359,15 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
         : null
     });
     messageRouter.registerAdapter('telegram', telegramAdapter);
-    logger.info('Telegram adapter initialized with voice support');
+    telegramStarted = telegramAdapter.start();
   } catch (error) {
     logger.error('Failed to initialize Telegram adapter', { error: error.message });
   }
 }
 
-void checkStaffAlerts();
+const staffAlertsChecked = telegramStarted.then(checkStaffAlerts).catch((error) => {
+  logger.error('Staff alerts could not be checked', { error: error.message });
+});
 void intakeLedger.load();
 void openMessages.load();
 void customerLimits.load();
@@ -407,6 +442,8 @@ app.use((error, req, res, next) => {
   }));
 });
 
+const teamsRouteHandler = teamsAdapter ? teamsAdapter.createRouteHandler() : null;
+
 // Rate limiting (protects AI spend + reduces abuse). WebSocket message-rate should be handled separately.
 // A danger message in the app chat always gets through. Past the customer limits it costs no AI call.
 // Only for a request with a real, fresh Telegram signature: someone who is not signed in gets no way
@@ -414,11 +451,21 @@ app.use((error, req, res, next) => {
 // Nobody may make this slow either: only the first part of the message is read, and once.
 const DANGER_CHECK_MAX = 4000;
 const isAppChat = (req) => req.method === 'POST' && /^\/api\/miniapp\/chat\/?$/i.test(req.originalUrl.split('?')[0]);
+/** The Telegram ID of a customer with a real, fresh signature, or null. */
+function signedInCustomer(req) {
+  if (req.customerId === undefined) {
+    const initData = req.get('X-Telegram-Init-Data');
+    const signed = miniAppConfig.enabled && req.method === 'POST' && isCustomerRoute(req.path)
+      && validateTelegramInitData(initData, telegramConfig.botToken);
+    req.customerId = (signed && telegramUserFrom(initData)?.id) || null;
+  }
+  return req.customerId;
+}
 function dangerInAppChat(req) {
   if (req.appChatDanger === undefined) {
     const message = req.body?.message;
     req.appChatDanger = isAppChat(req) && typeof message === 'string'
-      && validateTelegramInitData(req.get('X-Telegram-Init-Data'), telegramConfig.botToken)
+      && signedInCustomer(req) !== null
       && dangerLevel(message.slice(0, DANGER_CHECK_MAX)) !== 'none';
   }
   return req.appChatDanger;
@@ -427,16 +474,24 @@ function dangerInAppChat(req) {
 const tooManyFrom = (req, error) => (/^\/api\/miniapp\//i.test(req.originalUrl)
   ? { success: false, error: `${error}, or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}` }
   : { error });
-// Everyone behind one internet address shares this limit, signed in or not. So a signed-in app chat message
-// past it still goes on, marked: miniapp-routes.js does not ask the AI, and passes it to staff the way it does
-// past the limit for each person. Without a real, fresh signature it ends here, and nothing is read or kept.
+// Who a request counts for. Someone who is not signed in shares a limit with their internet address, and
+// never with the staff, the signed-in customers or Microsoft's own calls that come from the same address.
+function whoIsAsking(req) {
+  const address = ipKeyGenerator(req.ip || '');
+  if (gatewayGate.accepts(tokenFromHeaders(req))) return `staff ${address}`;
+  if (signedInCustomer(req)) return `customer ${signedInCustomer(req)}`;
+  if (teamsRouteHandler && /^\/api\/messages\/?$/i.test(req.originalUrl.split('?')[0])) return `teams ${address}`;
+  return `stranger ${address}`;
+}
+// A signed-in app chat message past the limit still goes on, marked: miniapp-routes.js does not ask the AI,
+// and passes it to staff. Without a real, fresh signature it ends here, and nothing is read or kept.
 const generalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
+  keyGenerator: whoIsAsking,
   skip: dangerInAppChat,
   handler: (req, res, next, options) => {
-    if (miniAppConfig.enabled && isAppChat(req)
-      && validateTelegramInitData(req.get('X-Telegram-Init-Data'), telegramConfig.botToken)) {
-      req.addressIsBusy = true;
+    if (isAppChat(req) && signedInCustomer(req)) {
+      req.tooManyRequests = true;
       return next();
     }
     return res.status(options.statusCode).json(options.message(req));
@@ -451,6 +506,7 @@ const generalApiLimiter = rateLimit({
 // customers who share an internet address must not block each other, and staff see what was turned away.
 const chatLimiter = rateLimit({
   windowMs: 60 * 1000,
+  keyGenerator: whoIsAsking,
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
@@ -464,8 +520,6 @@ if (miniAppConfig.enabled) {
 }
 app.use('/api', generalApiLimiter);
 app.use('/api/chat', chatLimiter);
-const teamsRouteHandler = teamsAdapter ? teamsAdapter.createRouteHandler() : null;
-
 const logReject = (req, event) => {
   logEvent('warn', event, {
     requestId: req.requestId,
@@ -1256,6 +1310,18 @@ wss.on('connection', (ws, req) => {
   logEvent('info', 'ws_connected', { socketId, remote, authenticated: isSignedIn() });
   // An error on one socket is only that socket's.
   ws.on('error', (error) => logEvent('warn', 'ws_error', { socketId, message: error.message }));
+  // Counted as it arrives, so a stranger cannot make the bot collect a large message first.
+  let taken = 0;
+  const countBytes = (chunk) => {
+    taken += chunk.length;
+    if (isSignedIn()) {
+      req.socket.off('data', countBytes);
+    } else if (taken > WS_MAX_BEFORE_SIGN_IN) {
+      logEvent('warn', 'ws_too_large_before_sign_in', { socketId, remote });
+      ws.terminate();
+    }
+  };
+  req.socket.on('data', countBytes);
   let sessionId = 'main';
   activeSessionIds.add(sessionId);
 
@@ -1537,8 +1603,16 @@ await lockPrivateFiles({
 });
 
 // Start server
+const BANNER_WAIT_MS = 5000;
+const staffAlertsLine = () => {
+  const problem = staffAlertProblem() || staffChatProblem;
+  if (problem === NOT_CHECKED) return 'NOT CHECKED YET, see the log';
+  return problem ? 'OFF - NO PERSON IS TOLD ABOUT CUSTOMER REQUESTS' : 'on';
+};
 server.listen(PORT, BIND, async () => {
   const sessions = await sessionManager.list();
+  // So that the banner says what is true, not what was hoped for.
+  await Promise.race([staffAlertsChecked, new Promise((done) => { setTimeout(done, BANNER_WAIT_MS).unref(); })]);
   console.log(`
 ╔═══════════════════════════════════════════════════════════╗
 ║                   PHOENIX ECHO GATEWAY                    ║
@@ -1551,7 +1625,8 @@ server.listen(PORT, BIND, async () => {
 ║  Sessions:  ${sessions.length}                                           ║
 ║  Auth:      ${authConfig.authMode} (${authConfig.authSource.substring(0, 28)}...) ║
 ║  Staff side: ${gatewayGate.problem() ? 'CLOSED - SET PHOENIX_GATEWAY_TOKEN' : 'open with the token'}
-║  Staff alerts: ${staffAlertProblem() ? 'OFF - NO PERSON IS TOLD ABOUT CUSTOMER REQUESTS' : 'on'}
+║  Telegram: ${telegramProblem() ? `OFF - ${telegramProblem()}` : `on, as @${telegramConfig.botUsername}`}
+║  Staff alerts: ${staffAlertsLine()}
 ║  Model:     ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929'}
 ╠═══════════════════════════════════════════════════════════╣
 ║  Endpoints:                                               ║

@@ -39,6 +39,8 @@ const DEFAULT_CONFIG = {
     telegram: {
       enabled: false,
       botToken: '',
+      // The name of our bot, without the @. No default on purpose: Telegram stays off until it is set.
+      botUsername: '',
       pollIntervalMs: 300,
       miniAppUrl: '',
       apiBaseUrl: '',
@@ -294,6 +296,9 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_TELEGRAM_BOT_TOKEN) {
     config.channels.telegram.botToken = process.env.PHOENIX_TELEGRAM_BOT_TOKEN;
   }
+  if (process.env.PHOENIX_TELEGRAM_BOT_USERNAME) {
+    config.channels.telegram.botUsername = process.env.PHOENIX_TELEGRAM_BOT_USERNAME;
+  }
   if (process.env.PHOENIX_TELEGRAM_POLL_INTERVAL_MS) {
     config.channels.telegram.pollIntervalMs = Number(process.env.PHOENIX_TELEGRAM_POLL_INTERVAL_MS);
   }
@@ -368,6 +373,7 @@ export async function loadConfig(options = {}) {
   );
   config.channels.telegram.enabled = config.channels.telegram.enabled === true;
   config.channels.telegram.botToken = resolveEnvRef(config.channels.telegram.botToken || '');
+  config.channels.telegram.botUsername = String(resolveEnvRef(config.channels.telegram.botUsername || '')).trim().replace(/^@/, '');
   config.channels.telegram.miniAppUrl = resolveEnvRef(config.channels.telegram.miniAppUrl || '');
   for (const name of ['telegram', 'whatsapp']) {
     config.channels[name].operatorChatIds = normalizeWhatsAppGroupIds(

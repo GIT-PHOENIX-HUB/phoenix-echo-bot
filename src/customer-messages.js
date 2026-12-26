@@ -8,6 +8,7 @@
 import { copiesFile, NOT_ANSWERED, PAST_LIMIT, UNFINISHED, UNHEARD } from './alert-rules.js';
 import { UNREADABLE } from './channels/whatsapp-policy.js';
 import { DANGER_LINE, dangerLevel, dangerLevelOfAll, warningFor } from './emergency.js';
+import { DuplicateMismatchError } from './intake-ledger.js';
 import { getDefaultLogger } from './logger.js';
 import { formatStaffNotes } from './miniapp-notify.js';
 import { OFFICE_PHONE } from './office.js';
@@ -38,6 +39,7 @@ function textForStaff(value) {
 }
 
 /**
+ * `message.uid` is what makes a message the same one, when its number alone does not. See `uidOf` in telegram-adapter.js.
  * Returns `passToStaff(message)`, which resolves { ok, safe, reference }. `safe`: staff have it, or it is saved until they do. One chat can
  * raise `limit` full notes an hour, so a stranger cannot bury real requests. Past that,
  * every message is still saved in full, and staff get one line of it in a note that
@@ -62,12 +64,12 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
   }
 
   return async function passToStaff(message) {
-    const { channel, chatId, messageId } = message;
+    const { channel, chatId, messageId, uid = messageId } = message;
     if (String(chatId) === staffChatId()) return { ok: false };
     try {
       // Not answered, or cut short by a stop: the same thing to staff, so one copy.
       const outageWhat = message.what === UNFINISHED ? NOT_ANSWERED : message.what;
-      const key = ledger.key(`message:${channel}:${chatId}:${outageWhat}`, messageId);
+      const key = ledger.key(`message:${channel}:${chatId}:${outageWhat}`, uid);
       const alwaysInFull = dangerLevelOfAll(message.text) === 'certain';
       let over = false;
       let last = false;
@@ -90,10 +92,15 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
       // Say so once, so staff know to look in the chat for the rest.
       if (last && message.what === PAST_LIMIT) request.lastCopied = true;
       if (over) request.summaryOnly = true;
-      const outcome = await ledger.take({
-        key, content, request, source: channel, receivedAt: message.receivedAt,
+      const take = (as) => ledger.take({
+        key: as, content, request, source: channel, receivedAt: message.receivedAt,
         // The message itself, whatever the note about it is called: see open-messages.js.
-        origin: ledger.key(`message:${channel}:${chatId}`, message.origin ?? messageId)
+        origin: ledger.key(`message:${channel}:${chatId}`, message.origin ?? uid)
+      });
+      // One number for two different messages must never cost staff the second one.
+      const outcome = await take(key).catch((error) => {
+        if (!(error instanceof DuplicateMismatchError)) throw error;
+        return take(ledger.key(key, JSON.stringify(content)));
       });
       return { ok: outcome.saved && outcome.alerted, safe: outcome.saved || outcome.alerted, reference: outcome.reference };
     } catch (error) {

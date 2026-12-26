@@ -31,7 +31,7 @@ export async function takeTelegramMiniAppFallback(ledger, message) {
 
   const customerId = String(message?.userId || chatId);
   // Telegram can deliver one message twice, so its ID stands in when the app sent none.
-  const submissionId = String(raw.submissionId || `telegram-${message?.messageId || Date.now()}`);
+  const submissionId = String(raw.submissionId || `telegram-${message?.uid || message?.messageId || Date.now()}`);
   const request = completeRequest(raw);
   const outcome = await ledger.take({
     // Its own name: "passed to staff" must never pass for "accepted by the runtime".

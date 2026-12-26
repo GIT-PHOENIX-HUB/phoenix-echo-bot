@@ -1,4 +1,10 @@
 node_modules/
+
+# Settings and tokens of one computer
+.env
+.env.*
+!.env.example
+
 .DS_Store
 *.log
 .phoenix-sessions/

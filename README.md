@@ -12,22 +12,15 @@ A self-hosted AI operationalsteward gateway built from scratch for full sovereig
 
 ## Quick Start
 
+**Setting it up for customers, or upgrading: follow [runbooks/SETUP.md](runbooks/SETUP.md) from start to finish.** It needs no programming.
+
 ```bash
-# Install dependencies
-npm install
-
-# Preferred: OAuth token (subscription account)
-export ANTHROPIC_AUTH_TOKEN=your-oauth-access-token
-
-# Optional: pin workspace for deterministic session recovery
-export PHOENIX_WORKSPACE="/absolute/path/to/workspace"
-
-# Opens the staff side (API, pages, WebSocket). Without it only customers are served.
-export PHOENIX_GATEWAY_TOKEN="$(openssl rand -hex 32)"
-
-# Start the gateway
+npm ci
+cp .env.example .env   # then fill it in: the bot reads .env at every start
 npm start
 ```
+
+At the least, `.env` needs `ANTHROPIC_AUTH_TOKEN`. `PHOENIX_GATEWAY_TOKEN` opens the staff side (API, pages, WebSocket). Without it only customers are served.
 
 Then open http://localhost:18790 for the webchat interface. The browser asks for a name and password: any name, and the token.
 
@@ -67,7 +60,8 @@ phoenix-echo-gateway/
 
 ## Configuration
 
-Environment variables:
+Environment variables, or lines in `.env` in this folder. The environment wins:
+- `PHOENIX_ENV_FILE` — another settings file instead of `.env`. Blank: none
 - `PHOENIX_PORT` — Server port (default: 18790)
 - `PHOENIX_BIND` — Bind address (default: 127.0.0.1)
 - `PHOENIX_WORKSPACE` — Workspace directory (default: gateway project root)
@@ -84,6 +78,7 @@ Environment variables:
 - `PHOENIX_ALLOW_SENSITIVE_WRITES` — set `true` to allow writes to sensitive filenames
 - `PHOENIX_TELEGRAM_ENABLED` — enable Telegram channel (`true|false`)
 - `PHOENIX_TELEGRAM_BOT_TOKEN` — Telegram bot token
+- `PHOENIX_TELEGRAM_BOT_USERNAME` — The bot's name in Telegram. Required, no default: Telegram stays off until it matches the token
 - `PHOENIX_TELEGRAM_POLL_INTERVAL_MS` — Telegram polling interval (default: 300)
 - `PHOENIX_TEAMS_ENABLED` — enable Teams channel (`true|false`)
 - `PHOENIX_TEAMS_APP_ID` — Teams Bot App ID

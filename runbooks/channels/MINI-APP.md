@@ -44,7 +44,9 @@ start, and says so in the log when it cannot. Each request is one line with
 Set `channels.miniApp.notifyChatId` to the Telegram chat that should get customer requests. Telegram must be
 on, and the bot must be a member of that chat. **Blank means off, and then customers are asked to call.**
 
-- Startup: the log says `STAFF ALERTS ARE NOT WORKING` with the reason, and the banner says so too.
+- To find the number: add the bot to the chat and send `/chatid` there.
+- The bot checks that it is in the chat and may write there: at the start, when it is added or removed, and every few minutes. If not,
+  the log says `STAFF ALERTS ARE NOT WORKING` with the reason, and the banner and the status say so too. An alert is always tried anyway.
 - A failed alert is retried until it is delivered, also after a restart.
 - Undelivered count, both with the gateway token: `staffAlerts` in `/health` (counts only) and in `/api/channels/status` (with the reason).
 - Everyone in that chat sees customer names, numbers and addresses, so keep it to staff.
@@ -62,7 +64,15 @@ on, and the bot must be a member of that chat. **Blank means off, and then custo
 - `channels.telegram.miniAppUrl` / env `PHOENIX_TELEGRAM_MINIAPP_URL`
 
 ## Enable
-1. Set the bot token, runtime address, staff chat and `PHOENIX_MINIAPP_ENABLED=true` on the host.
+Step by step, for a first setup or an upgrade: [SETUP.md](../SETUP.md). In short:
+1. Set all of these in `.env` or the environment of the host:
+   - `PHOENIX_TELEGRAM_ENABLED=true`, `PHOENIX_TELEGRAM_BOT_TOKEN` and `PHOENIX_TELEGRAM_BOT_USERNAME`
+   - `PHOENIX_MINIAPP_NOTIFY_CHAT_ID`: the staff chat. Send `/chatid` in it to get the number
+   - `PHOENIX_TELEGRAM_MINIAPP_URL`: the full address of the app, such as `https://echo.phoenixelectric.life/miniapp/`
+   - `PHOENIX_MINIAPP_ALLOWED_ORIGIN`: that address up to the first single slash, such as `https://echo.phoenixelectric.life`
+   - `PHOENIX_RUNTIME_URL`, when the runtime is not at `http://127.0.0.1:9120`
+   - `PHOENIX_MINIAPP_ENABLED=true`
+
    Every checked-in config leaves the mini app off, so this setting is what opens it.
    Set the **same** `PHOENIX_TELEGRAM_BOT_TOKEN` on the runtime. Without it the runtime refuses every request.
 2. Restart the bot. The log says `Mini App routes enabled` and `Staff alerts are on`.

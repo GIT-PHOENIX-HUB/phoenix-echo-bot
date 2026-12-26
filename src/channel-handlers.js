@@ -78,7 +78,7 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
     // In a private chat Telegram uses the same number for the chat and the person.
     const person = message.userId === message.chatId ? '' : message.userId;
     const alertStaff = (what) => passToStaff?.({
-      channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what,
+      channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, uid: message.uid, what,
       name: message.fromName, username: message.username, text: message.text, fileId: what === NOT_ANSWERED ? message.fileId : null
     });
     const danger = await warnOfDanger(audience, message.text, message.reply, alertStaff);

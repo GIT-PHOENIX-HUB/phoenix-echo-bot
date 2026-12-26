@@ -11,14 +11,23 @@ const COMMANDS = new Set([
   '/maint',
   '/help',
   '/support',
-  '/terms'
+  '/terms',
+  '/chatid'
 ]);
 
 function commandName(text) {
   return String(text || '').split(/\s+/, 1)[0].split('@', 1)[0].toLowerCase();
 }
 
-function commandPayload(command, firstName, miniAppUrl) {
+export const isMenuCommand = (text) => COMMANDS.has(commandName(text));
+
+/** What a person typed after a command. A single code after /start comes from a link, not from a person. */
+export function wordsAfterCommand(text) {
+  const words = String(text || '').replace(/^\S+\s*/, '').trim();
+  return commandName(text) === '/start' && /^[\w-]{1,64}$/.test(words) ? '' : words;
+}
+
+function commandPayload(command, firstName, miniAppUrl, chatId) {
   const name = firstName || 'there';
   // Inline buttons on purpose. An app opened from a reply-keyboard button gets
   // no signed init data, so it could neither submit through the gateway nor chat.
@@ -36,6 +45,10 @@ function commandPayload(command, firstName, miniAppUrl) {
     options: {}
   };
 
+  // For setting up: a person has no other easy way to find the number of the staff chat.
+  if (command === '/chatid') {
+    return { text: `The number of this chat is ${chatId}`, options: {} };
+  }
   if (command === '/terms') {
     return {
       text: `Phoenix Electric estimates are subject to on-site evaluation. For help, call ${OFFICE_PHONE}.`,
@@ -92,8 +105,8 @@ export async function handleTelegramCommand(bot, message, miniAppUrl, forCustome
     return false;
   }
 
-  const payload = commandPayload(command, message?.from?.first_name, miniAppUrl);
-  // Words after a command never reach the assistant, so the 911 line is on the menu itself.
+  const payload = commandPayload(command, message?.from?.first_name, miniAppUrl, chatId);
+  // Words after a command go to staff and never to the assistant, so the 911 line is on the menu itself.
   await bot.sendMessage(chatId, forCustomer ? withDangerLine(payload.text) : payload.text, payload.options);
   return true;
 }

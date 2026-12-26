@@ -8,6 +8,8 @@ Customer-facing lane: chat with customers, Mini App sign-in, estimates, scheduli
 It handles text/voice, registered slash commands that open `channels.telegram.miniAppUrl`, and
 `web_app_data` requests. Photos, files, contacts and locations are saved and sent to staff. The commands use inline buttons, because an app opened from a
 reply-keyboard button gets no signed data and could not submit or chat.
+Words typed after a command (`/service my lights are out`) are saved and go to staff, and the customer is told so. `/chatid` answers with
+the number of the chat it is sent in.
 
 **Everyone is a customer unless listed.** Customers get a short public assistant with no tools and no
 private notes. Only chat IDs in `channels.telegram.operatorChatIds` get the full assistant, which can run
@@ -17,6 +19,8 @@ commands on the host. List private chats only: listing a group gives those tools
 ## Config (names only — values live in env/vault)
 - `channels.telegram.enabled` (default false)
 - `channels.telegram.botToken` ← env `PHOENIX_TELEGRAM_BOT_TOKEN`
+- `channels.telegram.botUsername` ← env `PHOENIX_TELEGRAM_BOT_USERNAME`: the bot's name. **Required, no default.** At the start the bot
+  asks Telegram whose token it has. Until the two match, it takes and sends no Telegram message, and the log says `TELEGRAM IS OFF`
 - `channels.telegram.pollIntervalMs` (default 300)
 - `channels.telegram.operatorChatIds` ← env `PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS` (comma separated; default none; set but blank removes everyone)
 - `channels.telegram.apiBaseUrl` ← env `PHOENIX_TELEGRAM_API_BASE_URL` (leave blank for normal Telegram)
@@ -26,9 +30,10 @@ commands on the host. List private chats only: listing a group gives those tools
 Message limits for customers: see [the shared section](README.md#customer-message-limits).
 
 ## Enable
-1. Bot token present in env (BotFather-issued; slot only — never commit).
-2. Set `channels.telegram.enabled: true` in the active config; set `PHOENIX_TELEGRAM_MINIAPP_URL`.
-3. Restart the bot; watch the log for Telegram polling start.
+Step by step, for a first setup or an upgrade: [SETUP.md](../SETUP.md). In short:
+1. Set `PHOENIX_TELEGRAM_BOT_TOKEN` and `PHOENIX_TELEGRAM_BOT_USERNAME` (values only in `.env` or the environment, never committed).
+2. Set `PHOENIX_TELEGRAM_ENABLED=true` and `PHOENIX_TELEGRAM_MINIAPP_URL`.
+3. Restart the bot. The start box says `Telegram: on, as @<name>`.
 
 ## Verify
 - Send the bot a DM → agent replies on the Telegram channel.

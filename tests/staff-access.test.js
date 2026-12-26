@@ -58,11 +58,11 @@ const WHO_MAY_USE = {
   },
   // Telegram and WhatsApp: a customer unless the exact ID is on the operator list (channel-handlers.js).
   channelEvents: {
-    'src/adapters/telegram-adapter.js': ['edited_message', 'message', 'polling_error'],
+    'src/adapters/telegram-adapter.js': ['edited_message', 'message', 'my_chat_member', 'polling_error'],
     'src/channels/whatsapp.js': ['auth_failure', 'authenticated', 'disconnected', 'error', 'message', 'message_create', 'qr', 'ready']
   },
   // Public menus, the same for everyone.
-  telegramCommands: ['/generac', '/generator', '/help', '/maint', '/maintenance', '/service', '/start', '/support', '/terms'],
+  telegramCommands: ['/chatid', '/generac', '/generator', '/help', '/maint', '/maintenance', '/service', '/start', '/support', '/terms'],
   // Started by the config file on the host, so by staff.
   scheduledJobs: ['agentTurn', 'systemEvent'],
   teamsActivities: ['message']

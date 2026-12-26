@@ -266,7 +266,7 @@ test('a voice message past the limit is not paid for: staff get the recording an
     await handlers.get('message')(voice);
     assert.equal(heard[0].alreadyCounted, true, 'one voice message counts once');
     room = false;
-    await handlers.get('message')(voice);
+    await handlers.get('message')({ ...voice, message_id: 2 });
   } finally {
     globalThis.fetch = realFetch;
   }
