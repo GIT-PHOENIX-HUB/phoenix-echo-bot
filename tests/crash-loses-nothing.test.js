@@ -146,6 +146,66 @@ describe('through the running gateway', () => {
   });
 });
 
+describe('an operator can run commands on the host, so nothing an operator asks for runs twice', () => {
+  const OPERATOR = 42;
+  let servers = [];
+  let gateway;
+  after(async () => { await gateway?.kill(); await Promise.all(servers.map((server) => server.close())); });
+
+  for (const when of ['long after it was answered, while Telegram is slow to take the menu of a customer', 'before Telegram heard that the bot has it']) {
+    test(`a crash ${when}`, async () => {
+      await gateway?.kill();
+      await Promise.all(servers.map((server) => server.close()));
+      const [telegram, runtime, model] = servers = await Promise.all([startStandInTelegram(), startStandInRuntime(), startStandInModel()]);
+      const start = (workspace) => startGateway({
+        runtimeUrl: runtime.url, modelUrl: model.url, workspace,
+        env: { PHOENIX_TELEGRAM_ENABLED: 'true', PHOENIX_TELEGRAM_API_BASE_URL: telegram.url, PHOENIX_MINIAPP_NOTIFY_CHAT_ID: '99', PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS: String(OPERATOR) }
+      });
+      const told = () => telegram.state.sent.filter((m) => m.chat_id === String(OPERATOR)).map((m) => m.text);
+      telegram.state.keepUntilConfirmed = true;
+      const slow = when.startsWith('long');
+      gateway = await start();
+      if (slow) {
+        telegram.state.hangFor = ['101'];
+        telegram.deliver(101, { text: '/start' });
+      }
+      telegram.deliver(OPERATOR, { text: 'restart the printer' });
+      await until(() => model.state.requests.length === 1, 'the request');
+      if (slow) {
+        await until(() => told().length === 1, 'the answer');
+        await pause(1500);
+      }
+      await gateway.kill();
+      assert.equal(telegram.state.updates.some(({ message }) => message.chat.id === OPERATOR), true, 'Telegram will bring it again');
+      telegram.state.hangFor = [];
+      telegram.state.sent.length = 0;
+      gateway = await start(gateway.workspace);
+      await until(() => told().length > 0, 'a word to the operator');
+      await pause(500);
+      assert.equal(model.state.requests.length, 1, 'it ran once');
+      assert.match(told().join(), /did not run it again/);
+      assert.doesNotMatch(readFileSync(join(gateway.workspace, '.phoenix-intake', 'open-messages.jsonl'), 'utf8'), /printer/, 'its words are not kept');
+      // The same words sent as a new message are a new request.
+      telegram.deliver(OPERATOR, { text: 'restart the printer' });
+      await until(() => model.state.requests.length === 2, 'the new one');
+    });
+  }
+
+  test('when it cannot be written down it does not run, and the operator is asked to send it again', async () => {
+    const workspace = await newFolder();
+    const openMessages = new OpenMessages({ workspace, ledger: new IntakeLedger({}), handOver: async () => ({ safe: true }) });
+    openMessages.write = async () => { throw new Error('disk full'); };
+    const heard = [];
+    const ran = [];
+    const bot = Object.assign(new EventEmitter(), { sendMessage: async (_chat, text) => { heard.push(text); } });
+    new TelegramAdapter({ botToken: '1:x' }, async ({ text }) => { ran.push(text); return 'done'; }, { bot, openMessages, isStaff: () => true, isOperator: () => true });
+    bot.emit('message', { message_id: 1, date: 1, chat: { id: OPERATOR }, from: { id: OPERATOR }, text: 'restart the printer' });
+    await until(() => heard.length === 1, 'the reply');
+    assert.deepEqual(ran, []);
+    assert.match(heard[0], /was not run.*send it again/i);
+  });
+});
+
 describe('what the bot tells Telegram', () => {
   /** The real adapter on a stand-in client that keeps its place in the list the way the real one does. */
   function adapter({ begin, mediaHandler = async () => 'ok' }) {

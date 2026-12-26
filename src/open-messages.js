@@ -167,6 +167,19 @@ export class OpenMessages {
     };
   }
 
+  /**
+   * For something that must never be done twice, such as what an operator asks for. Written down as finished before it is
+   * done, without its words. Resolves 'new' when it may be done now, 'before' when it was written down already, and
+   * 'unsaved' when nobody could tell later that it was done.
+   */
+  async once(message) {
+    const key = this.keyOf(message);
+    if (!await within(SAVE_WAIT_MS, this.read().then(() => true), false)) return 'unsaved';
+    if (this.entries.has(key)) return 'before';
+    const saved = await within(SAVE_WAIT_MS, this.append({ event: 'finished', key, ts: new Date(this.now()).toISOString() }), false);
+    return saved ? 'new' : 'unsaved';
+  }
+
   /** Resolves true once no message is under way, or false after `ms`. */
   idle(ms) {
     if (this.underWay.size === 0) return Promise.resolve(true);

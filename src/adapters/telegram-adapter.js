@@ -286,6 +286,7 @@ export class TelegramAdapter {
         return true;
       }
       if (msg.text || msg.voice || msg.audio) {
+        if (!await this._mayRun(msg)) return true;
         track = this._writeDown(msg);
         if (await this._cameBefore(msg, track)) return true;
         if (msg.text) await this._handleTextMessage(msg, track);
@@ -399,14 +400,28 @@ export class TelegramAdapter {
     if (ok || safe) await track?.finish();
   }
 
+  /**
+   * What an operator asks for can run commands on the host, so it never runs twice. Telegram can bring any message again after
+   * a crash, also one that was answered long ago, while it still keeps an earlier message of someone else. So its number is
+   * on the disk before it runs. The words are not kept.
+   */
+  async _mayRun(msg) {
+    if (!this.openMessages || !(this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id))) return true;
+    const state = await this.openMessages.once({ channel: 'Telegram', chatId: String(msg.chat.id), messageId: String(msg.message_id || ''), uid: msg.uid });
+    if (state !== 'unsaved') msg.safe?.();
+    // Only an operator's chat can run anything.
+    if (state === 'new' || (state === 'unsaved' && !this.isOperator(msg.chat.id))) return true;
+    logger.warn('A staff message was not run', { chatId: msg.chat.id, state });
+    await this.bot.sendMessage(msg.chat.id, state === 'before'
+      ? `The bot restarted, and Telegram brought this message of yours again: "${String(msg.text || msg.caption || 'a recording').slice(0, 200)}". The bot did not run it again. If you got no answer, check what was done, then send it as a new message.`
+      : 'Your message was not run, because the bot could not write down that it has it. Please send it again. If this keeps coming, look at the disk of the bot.');
+    return false;
+  }
+
   /** Put a customer's message on the disk until it is answered, see open-messages.js. */
   _writeDown(msg) {
     const recording = msg.voice || msg.audio;
-    if (this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) {
-      // Not kept, and Telegram hears at once that the bot has it: what an operator asked for must not run a second time after a crash.
-      if (msg.text || recording) msg.safe?.();
-      return null;
-    }
+    if (this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) return null; // see _mayRun
     const media = this.openMessages && describeTelegramMedia(msg);
     if (!media) return null;
     const { chatId, person, messageId, name, username, phone, text, fileId, what, contact, location } = media;

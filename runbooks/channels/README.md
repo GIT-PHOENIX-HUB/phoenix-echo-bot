@@ -114,8 +114,9 @@ the same person there is counted separately; only the ceiling for everyone spans
 - At the next start staff get every message that was cut short, once: "The customer may have had no answer". A message staff
   already had a note about is not sent again. The AI is not asked about old messages.
 - A photo, a contact, a file or an app form goes to staff as what it is, with that same line. The line is not in a note that went out before the crash.
-- A plain menu command is not written down: Telegram keeps it until the menu was sent. What staff and operators write to the bot is not written
-  down: after a crash, send it again.
+- A plain menu command is not written down: Telegram keeps it until the menu was sent. Of what staff and operators write to the bot
+  only the number is written down, before it runs, so it never runs twice. After a crash the bot says so when Telegram brings it again.
+  If it got no answer, check what was done and send it as a new message.
 - When neither the answer nor the "Sorry" can be sent to a customer, staff get the message at once, without a restart.
 - Nothing is sent while the bot is off. Staff hear of a crash when it starts again.
 
