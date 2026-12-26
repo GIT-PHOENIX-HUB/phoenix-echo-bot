@@ -115,12 +115,21 @@ export async function startStandInRuntime() {
 /**
  * Stand-in for the AI model. Records what it was sent and answers a fixed line.
  * Set `state.stopReason` and `state.text` to end an answer another way, and `state.delayMs` to answer late.
+ * `state.toolCalls` lists commands: each is asked for once, as a call of the `exec` tool, before the usual answer.
  */
 export async function startStandInModel() {
-  const state = { mode: 'ok', delayMs: 0, requests: [], stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
+  const state = { mode: 'ok', delayMs: 0, requests: [], toolCalls: [], stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
   const server = createServer(async (req, res) => {
     const body = await readJson(req);
     state.requests.push(body);
+    const command = state.toolCalls.shift();
+    if (command) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        id: 'msg_stand_in', type: 'message', role: 'assistant', model: 'stand-in', stop_reason: 'tool_use', stop_sequence: null,
+        content: [{ type: 'tool_use', id: `toolu_${state.requests.length}`, name: 'exec', input: { command } }], usage: { input_tokens: 1, output_tokens: 1 }
+      }));
+    }
     if (state.delayMs > 0) await new Promise((done) => { setTimeout(done, state.delayMs).unref(); });
     if (state.mode === 'down') {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -148,12 +157,13 @@ export async function startStandInModel() {
  * `keepUntilConfirmed`: as the real one, bring each message again until the bot asks for the ones after it.
  * `onConfirmed(updates)` is called when the bot says that it has these, so they are not brought again.
  * `hangFor` lists chats a message to which is never answered, as when Telegram is slow.
- * With `holdMs` set, a getUpdates waits that long, and as with the real one a new one ends it with 409. `conflicts` counts them: two bots on one token.
+ * With `holdMs` set, a getUpdates waits that long for a message, and as with the real one a new one ends it with 409. `conflicts` counts them: two bots on one token.
+ * `webhooksSet` counts setWebHook, which this bot never needs.
  * The bot looks before it listens, with a shorter timeout than its usual 30: that takes nothing off the list.
  * `failOnce` lists methods to refuse one time. `perMinute` limits how many messages one chat takes, as Telegram does for groups.
  */
 export async function startStandInTelegram() {
-  const state = { sent: [], forwarded: [], failFor: [], hangFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false, holdMs: 0, conflicts: 0 };
+  const state = { sent: [], forwarded: [], failFor: [], hangFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false, holdMs: 0, conflicts: 0, webhooksSet: 0 };
   const taken = new Map();
   let waiting = null;
   const server = createServer(async (req, res) => {
@@ -181,6 +191,7 @@ export async function startStandInTelegram() {
       }
       taken.set(form.chat_id, [...recent, Date.now()]);
     }
+    if (method === 'setWebHook') state.webhooksSet += 1;
     if (method === 'getMe') {
       result = { id: 1234567890, is_bot: true, first_name: 'Stand-in', username: state.username };
     } else if (method === 'getChat') {
@@ -246,6 +257,7 @@ export async function startStandInTelegram() {
           ...message
         }
       });
+      if (state.holdMs > 0) waiting?.(false); // the bot asks again at once
     },
     async waitForSent(count) {
       const deadline = Date.now() + 5000;
@@ -339,6 +351,9 @@ export async function startGateway({ runtimeUrl, modelUrl, env = {}, workspace }
       if (child.exitCode !== null || child.signalCode) return done();
       child.once('exit', done);
       child.kill('SIGTERM');
-    })
+    }),
+    /** Stand still, as on a computer that sleeps, and go on. */
+    freeze: () => child.kill('SIGSTOP'),
+    wake: () => child.kill('SIGCONT')
   };
 }

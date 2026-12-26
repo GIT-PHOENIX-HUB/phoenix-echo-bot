@@ -189,6 +189,7 @@ describe('an operator can run commands on the host, so nothing an operator asks 
       assert.deepEqual(told(), slow ? [] : ['I stopped in the middle of your request. Check what was done, then send it again.']);
       assert.doesNotMatch(readFileSync(join(gateway.workspace, '.phoenix-intake', 'open-messages.jsonl'), 'utf8'), /printer/, 'its words are not kept');
       // The same words sent as a new message are a new request.
+      await until(() => /TelegramAdapter initialized/.test(gateway.output()), 'the bot to listen');
       telegram.deliver(OPERATOR, { text: 'restart the printer' });
       await until(() => model.state.requests.length === 2, 'the new one');
     });

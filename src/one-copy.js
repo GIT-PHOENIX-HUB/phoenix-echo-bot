@@ -13,16 +13,18 @@ const BUSY = 5; // SQLITE_BUSY: another process has the lock
 const LATELY_MS = 3 * 60_000;
 const TRY_AGAIN_MS = 250;
 
+export const lockPath = (workspace) => join(workspace, '.phoenix-intake', 'running.lock');
+
 /**
- * `waitMs` is for a copy that is just stopping. Resolves:
+ * `waitMs` is for a copy that is just stopping, which can take 13 seconds (gracefulShutdown in index.js). Resolves:
  * - `taken`: another copy is running on this workspace
  * - `problem`: the lock could not be used at all. Then the bot starts without it: customers without an answer are worse
  * - `lately`: a bot on this workspace took Telegram messages a moment ago, so this start goes on from there
  * - `mark()`: this one takes Telegram messages now
  */
-export async function claimWorkspace(workspace, { waitMs = 10_000, onWait = () => {} } = {}) {
+export async function claimWorkspace(workspace, { waitMs = 20_000, onWait = () => {} } = {}) {
   const dir = join(workspace, '.phoenix-intake');
-  const path = join(dir, 'running.lock');
+  const path = lockPath(workspace);
   const mark = (at = new Date()) => utimes(path, at, at).catch(() => {});
   let lately = false;
   let lock;

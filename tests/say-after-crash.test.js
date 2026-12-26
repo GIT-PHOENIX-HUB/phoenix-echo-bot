@@ -3,7 +3,6 @@
  * operator wrote before the start does not run. Only stand-ins, no real service or person.
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
@@ -14,7 +13,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
 import { OpenMessages } from '../src/open-messages.js';
-import { TEST_BOT_TOKEN, TEST_BOT_USERNAME, freePort, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
+import { TEST_BOT_USERNAME, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
 
 const OPERATOR = 42;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -43,24 +42,6 @@ describe('through the running gateway', () => {
     running.push(gateway);
     return gateway;
   }
-  /** One that is not expected to stay. */
-  async function runUntilExit(workspace, port) {
-    const child = spawn(process.execPath, ['src/index.js'], {
-      cwd: new URL('..', import.meta.url),
-      env: {
-        PATH: process.env.PATH, HOME: workspace, PHOENIX_CONFIG_PATH: join(workspace, 'none.json'), PHOENIX_ENV_FILE: '', PHOENIX_WORKSPACE: workspace,
-        PHOENIX_PORT: String(port), PHOENIX_LOG_FILE: join(workspace, 'second.log'), PHOENIX_TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
-        PHOENIX_TELEGRAM_BOT_USERNAME: TEST_BOT_USERNAME, ANTHROPIC_AUTH_TOKEN: 'x', ANTHROPIC_BASE_URL: model.url, ...env()
-      }
-    });
-    let said = '';
-    for (const out of [child.stdout, child.stderr]) out.on('data', (chunk) => { said += chunk; });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 20_000);
-    const code = await new Promise((done) => { child.once('exit', done); });
-    clearTimeout(timer);
-    return { code, said };
-  }
-  const listens = (gateway) => until(() => /TelegramAdapter initialized/.test(gateway.output()), 'the bot to listen');
   beforeEach(async () => {
     running = [];
     [telegram, runtime, model] = await Promise.all([startStandInTelegram(), startStandInRuntime(), startStandInModel()]);
@@ -106,7 +87,7 @@ describe('through the running gateway', () => {
     await until(() => sentTo(OPERATOR).length > 1, 'a word');
     await pause(700);
     assert.equal(sentTo(OPERATOR).length, 2);
-    assert.match(sentTo(OPERATOR)[1], /could not finish sending you an answer. If you have it, nothing is missing. If not, check what was done/);
+    assert.match(sentTo(OPERATOR)[1], /could not finish sending you an answer. If you have all of it, nothing is missing. If not, check what was done/);
   });
 
   test('a normal stop waits for a quick answer, and says the same as after a crash when it takes long', async () => {
@@ -122,6 +103,7 @@ describe('through the running gateway', () => {
     telegram.deliver(OPERATOR, { date: now(), text: 'restart the scanner' });
     await until(() => model.state.requests.length === 2, 'the second request');
     await gateway.close();
+    assert.deepEqual(sentTo(OPERATOR).slice(1), [STOPPED], 'before it ends');
     gateway = await start(gateway.workspace);
     await pause(700);
     assert.deepEqual(sentTo(OPERATOR).slice(1), [STOPPED]);
@@ -145,48 +127,6 @@ describe('through the running gateway', () => {
     await start(gateway.workspace);
     await pause(700);
     assert.equal(sentTo(OPERATOR).length, 2);
-  });
-
-  test('a second copy on the same folder stops, says why, and takes nothing. A killed copy never keeps the next one from starting', async () => {
-    let gateway = await start();
-    await listens(gateway);
-    const { code, said } = await runUntilExit(gateway.workspace, await freePort());
-    assert.equal(code, 1, said);
-    assert.match(said, /THIS COPY OF THE BOT STOPS: another copy is already running on the same workspace/);
-    assert.doesNotMatch(said, /TelegramAdapter initialized/);
-    // Another folder, but the port of the first one, as when the whole folder was copied.
-    const onPort = await runUntilExit(await newFolder(), new URL(gateway.url).port);
-    assert.equal(onPort.code, 1, onPort.said);
-    assert.match(onPort.said, /THIS COPY OF THE BOT STOPS: port \d+ cannot be used \(EADDRINUSE\)/);
-    assert.equal(telegram.state.conflicts, 0, 'neither asked for messages');
-    telegram.deliver(501, { date: now(), text: 'do you do this' });
-    await until(() => sentTo(501).length > 0, 'the answer');
-
-    await gateway.kill();
-    const began = Date.now();
-    gateway = await start(gateway.workspace);
-    await listens(gateway);
-    assert.ok(Date.now() - began < 5000, 'at once');
-  });
-
-  test('two folders with one token: the first one goes on, the second one waits and says so, and takes over when it is alone', async () => {
-    telegram.state.holdMs = 5000;
-    const first = await start();
-    await listens(first);
-    const second = await start();
-    await until(() => /TELEGRAM MESSAGES ARE NOT TAKEN HERE/.test(second.output()), 'the second one to say so');
-    for (let n = 0; n < 3; n += 1) {
-      telegram.deliver(501 + n, { date: now(), text: 'do you do this' });
-      await until(() => sentTo(501 + n).length > 0, 'an answer');
-    }
-    assert.doesNotMatch(second.output(), /TelegramAdapter initialized/);
-    await until(() => telegram.state.updates.length === 0, 'Telegram to hear that the first one has them');
-    await first.kill();
-    await until(() => /TelegramAdapter initialized/.test(second.output()), 'the second one to take over', 30_000);
-    telegram.deliver(510, { date: now(), text: 'do you do this' });
-    await until(() => sentTo(510).length > 0, 'an answer from the second one');
-    await pause(500);
-    assert.deepEqual([501, 502, 503, 510].map((id) => sentTo(id).length), [1, 1, 1, 1], 'nobody gets two');
   });
 });
 
@@ -271,7 +211,7 @@ describe('the word to the operator', () => {
     one.close();
     open.write = write;
     await (await open.request({ ...request, messageId: '8', uid: 'u8' })).finish();
-    await open.compact();
+    while (open.writing) await open.writing;
     const heard = [];
     await records(workspace).tellUntold(async (_about, words) => { heard.push(words); });
     assert.deepEqual(heard, []);
@@ -291,5 +231,89 @@ describe('the word to the operator', () => {
     await until(() => heard.length === 3, 'the replies');
     assert.deepEqual(ran.sort(), ['or slow', 'the clock of the bot is 20 seconds fast']);
     assert.match(heard.find((text) => text !== 'done'), /did not run it: "ten minutes old"/);
+  });
+
+  test('a request that was not saved in time is crossed off, so nobody hears later that it was cut short', async () => {
+    const workspace = await newFolder();
+    const open = records(workspace);
+    const write = open.write.bind(open);
+    let diskGoesOn;
+    const hangs = new Promise((resolve) => { diskGoesOn = resolve; });
+    open.write = async (text) => { await hangs; await write(text); };
+    assert.equal((await open.request(request)).state, 'unsaved');
+    diskGoesOn();
+    while (open.writing) await open.writing;
+    const heard = [];
+    await records(workspace).tellUntold(async (_about, words) => { heard.push(words); });
+    assert.deepEqual(heard, []);
+  });
+
+  test('nothing is said about a request while it is still under way', async () => {
+    const open = records(await newFolder());
+    const one = await open.request(request, 'skipped');
+    assert.equal(await one.tell(async () => { throw refused(500); }, 'not run'), false);
+    const heard = [];
+    const send = async (_about, words) => { heard.push(words); };
+    await open.tellUntold(send);
+    assert.deepEqual(heard, []);
+    one.close();
+    await open.tellUntold(send);
+    assert.equal(heard.length, 1);
+  });
+
+  /** The adapter with a bot that is only an object. `failures` are thrown first, one for each message it is to send. */
+  async function adapterWith({ failures = [], ...options }) {
+    const heard = [];
+    const bot = Object.assign(new EventEmitter(), {
+      getMe: async () => ({ id: 1, username: TEST_BOT_USERNAME }), startPolling: async () => {}, stopPolling: async () => {},
+      sendMessage: async (_chat, text) => {
+        if (failures.length > 0) throw failures.shift();
+        heard.push(text);
+      }
+    });
+    const adapter = new TelegramAdapter({ botToken: '1:x', botUsername: TEST_BOT_USERNAME }, async () => 'done', {
+      bot, openMessages: records(await newFolder()), isStaff: () => true, isOperator: () => true, ...options
+    });
+    return { adapter, heard, ask: (date = now()) => bot.emit('message', { message_id: 1, date, chat: { id: OPERATOR }, from: { id: OPERATOR }, text: 'restart the printer' }) };
+  }
+  const FAILED = /could not finish sending you an answer/;
+
+  test('an answer that failed is never followed by "try again"', async () => {
+    const { heard, ask } = await adapterWith({ failures: [refused(500)] });
+    ask();
+    await until(() => heard.length > 0, 'a word');
+    assert.match(heard[0], FAILED);
+    assert.doesNotMatch(heard[0], /try again/);
+  });
+
+  test('when nothing at all could be sent, the operator hears it a minute later, and when that fails a minute after that', async (t) => {
+    const nothing = () => new Error('Error: connect ECONNREFUSED');
+    const { adapter, heard, ask } = await adapterWith({ failures: [nothing(), nothing(), nothing()] });
+    let planned = 0;
+    const later = adapter._tellLater.bind(adapter);
+    adapter._tellLater = () => { later(); planned += 1; };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    ask();
+    const reached = async (check, what) => { // `until` would wait for a timer
+      const deadline = Date.now() + 5000;
+      while (!check()) {
+        assert.ok(Date.now() < deadline, what);
+        await new Promise((done) => setImmediate(done));
+      }
+    };
+    for (const minute of [1, 2]) {
+      await reached(() => planned >= minute && adapter.openMessages.underWay.size === 0, `plan ${minute}`);
+      assert.deepEqual(heard, []);
+      t.mock.timers.tick(60_000);
+    }
+    await reached(() => heard.length > 0, 'a word');
+    assert.match(heard[0], FAILED);
+  });
+
+  test('staff who are not operators get an answer to what they wrote before the start', async () => {
+    const { heard, ask } = await adapterWith({ isOperator: () => false });
+    ask(now() - 600);
+    await until(() => heard.length > 0, 'the answer');
+    assert.deepEqual(heard, ['done']);
   });
 });

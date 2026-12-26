@@ -36,8 +36,9 @@ import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
 import { IntakeStore, SentStore } from './intake-store.js';
-import { OpenMessages, STOPPED_IN_THE_MIDDLE } from './open-messages.js';
+import { OpenMessages, STOPPED_IN_THE_MIDDLE, within } from './open-messages.js';
 import { claimWorkspace } from './one-copy.js';
+import { missingCutShortLines, withCutShortLines } from './cut-short.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk, createStaffSender } from './customer-messages.js';
@@ -111,7 +112,7 @@ async function refuseToStart(why) {
 
 // Before anything reads the records or talks to Telegram.
 const onlyCopy = await claimWorkspace(config.workspace, {
-  onWait: () => logger.warn('Another copy of the bot is running on this workspace. Waiting up to 10 seconds for it to stop', { workspace: config.workspace })
+  onWait: () => logger.warn('Another copy of the bot is running on this workspace. Waiting up to 20 seconds for it to stop', { workspace: config.workspace })
 });
 if (onlyCopy.taken) {
   await refuseToStart(`another copy is already running on the same workspace (${config.workspace}). That one goes on and answers. `
@@ -355,7 +356,6 @@ if (teamsConfig.enabled && teamsConfig.appId) {
 // Initialize Telegram adapter if configured (with voice support)
 const telegramConfig = config.channels?.telegram || { enabled: false };
 let telegramStarted = Promise.resolve();
-let telegramMark = null;
 let portIsOurs;
 const portTaken = new Promise((resolve) => { portIsOurs = resolve; });
 if (telegramConfig.enabled && !telegramConfig.botToken) logger.critical('TELEGRAM IS OFF: PHOENIX_TELEGRAM_BOT_TOKEN is not set');
@@ -380,10 +380,7 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       },
       mayListen: portTaken, // a copy that cannot have its port takes no message
       wasHereLately: onlyCopy.lately,
-      onListening: () => {
-        void onlyCopy.mark();
-        telegramMark ??= setInterval(() => { if (telegramAdapter.listening) void onlyCopy.mark(); }, 60_000).unref();
-      },
+      onListening: () => void onlyCopy.mark(),
       onMembership: (chatId) => { if (chatId === staffChatId()) void checkStaffAlerts(); },
       mediaHandler: mediaHandlerFor('telegram'),
       // Without a key nothing is transcribed or paid for, so nothing is counted.
@@ -408,6 +405,12 @@ const staffAlertsChecked = telegramStarted.then(checkStaffAlerts).catch((error) 
 });
 void intakeLedger.load();
 void openMessages.load();
+const runningRequests = new Set(); // numbers of operators' requests that are being answered
+const CUT_SHORT_WAIT_MS = 1000;
+let savingCutShort = Promise.resolve();
+void openMessages.leftOpen().then((requests) => Promise.all(
+  [...new Set(requests.map(({ chatId }) => `telegram-${chatId}`))].map((session) => saveCutShort(session))
+)).catch((error) => logger.error('It could not be saved that a request was cut short', { error: error.code || error.message }));
 void customerLimits.load();
 {
   const { exemptIds, ...limits } = config.customerLimits;
@@ -1524,14 +1527,40 @@ function normalizeModelContent(content) {
 }
 
 /**
+ * Save a line after each request in this conversation that a crash or a stop cut short, and then `userEntry`, the next request.
+ * One after the other, so that no line is saved twice. Resolves the conversation before `userEntry`, as the AI is to see it.
+ */
+function saveCutShort(sessionId, userEntry = null) {
+  const work = savingCutShort.then(async () => {
+    const running = new Set(runningRequests); // before the load, because one may finish meanwhile
+    const entries = await sessionManager.load(sessionId);
+    const lines = missingCutShortLines(entries, running);
+    if (userEntry) runningRequests.add(userEntry.requestId);
+    if (lines.length > 0 || userEntry) await sessionManager.append(sessionId, ...lines, ...(userEntry ? [userEntry] : []));
+    return withCutShortLines(entries, running);
+  });
+  savingCutShort = work.catch(() => {});
+  return work;
+}
+
+/**
  * Handle incoming message - core agent loop
  */
 async function handleMessage(sessionId, userMessage, context = {}) {
   if (context.audience === 'operator') {
+    const requestId = context.requestId || randomUUID();
     let stop;
-    const stopped = new Promise((resolve) => { stop = () => resolve(STOPPED_IN_THE_MIDDLE); });
+    const stopped = new Promise((resolve) => {
+      stop = () => {
+        runningRequests.delete(requestId);
+        void within(CUT_SHORT_WAIT_MS, saveCutShort(normalizeSessionId(sessionId))).catch(() => {}).then(() => resolve(STOPPED_IN_THE_MIDDLE));
+      };
+    });
     giveUp.add(stop);
-    return Promise.race([answerMessage(sessionId, userMessage, context), stopped]).finally(() => giveUp.delete(stop));
+    return Promise.race([answerMessage(sessionId, userMessage, { ...context, requestId }), stopped]).finally(() => {
+      giveUp.delete(stop);
+      runningRequests.delete(requestId);
+    });
   }
   // An error, so the channel gives the 911 line and staff get the message.
   if (isShuttingDown) throw new Error('The bot is stopping');
@@ -1558,16 +1587,19 @@ async function answerMessage(sessionId, userMessage, context) {
   });
 
   // Load prior conversation state and keep conversational turns (including tool turns).
-  const prior = await sessionManager.load(safeSessionId);
+  const userEntry = { role: 'user', content: userMessage, ts: new Date().toISOString(), requestId };
+  // What a crash cut short gets its line now at the latest, and the AI sees it in any case.
+  const prior = isCustomer
+    ? await sessionManager.load(safeSessionId)
+    : await saveCutShort(safeSessionId, userEntry);
   // A declined question stays on file but is not sent again: the model would keep declining.
   const declined = new Set(prior.filter((m) => m?.declined).map((m) => m.requestId));
   const history = prior
     .filter((m) => m && !(m.requestId && declined.has(m.requestId)) && (m.role === 'user' || m.role === 'assistant') && isModelContent(m.content))
     .map((m) => ({ role: m.role, content: normalizeModelContent(m.content) }));
 
-  const userEntry = { role: 'user', content: userMessage, ts: new Date().toISOString(), requestId };
   history.push({ role: 'user', content: userMessage });
-  await sessionManager.append(safeSessionId, userEntry);
+  if (isCustomer) await sessionManager.append(safeSessionId, userEntry);
 
   try {
     // Customers never get the private workspace prompt or tools that act on this host.
@@ -1593,20 +1625,15 @@ async function answerMessage(sessionId, userMessage, context) {
         ? result.generatedTurns
         : [{ role: 'assistant', content: response }];
 
-    for (const turn of generatedTurns) {
-      const role = turn?.role === 'user' ? 'user' : 'assistant';
-      const content = normalizeModelContent(turn?.content);
-      if (!isModelContent(content)) {
-        continue;
-      }
-      await sessionManager.append(safeSessionId, {
-        role,
-        content,
+    await sessionManager.append(safeSessionId, ...generatedTurns
+      .map((turn) => ({ role: turn?.role === 'user' ? 'user' : 'assistant', content: normalizeModelContent(turn?.content) }))
+      .filter(({ content }) => isModelContent(content))
+      .map((turn) => ({
+        ...turn,
         ts: new Date().toISOString(),
         requestId,
         ...(result.stopReason === 'refusal' ? { declined: true } : {})
-      });
-    }
+      })));
     await sessionManager.snapshot(safeSessionId);
 
     logEvent('info', 'message_completed', {
@@ -1628,6 +1655,7 @@ async function answerMessage(sessionId, userMessage, context) {
       role: 'assistant',
       content: friendly,
       ts: new Date().toISOString(),
+      requestId,
       error: true
     };
 

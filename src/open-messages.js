@@ -36,7 +36,7 @@ export function cutShortReply(text) {
 /** For an operator whose request the bot was stopped in the middle of. Said once, and the request never runs again by itself. */
 export const STOPPED_IN_THE_MIDDLE = 'I stopped in the middle of your request. Check what was done, then send it again.';
 /** The answer may have arrived or not, and nobody can tell. This is true in both cases. */
-export const COULD_NOT_FINISH = 'I could not finish sending you an answer. If you have it, nothing is missing. If not, check what was done, then send your request again.';
+export const COULD_NOT_FINISH = 'I could not finish sending you an answer. If you have all of it, nothing is missing. If not, check what was done, then send your request again.';
 const WORDS_FOR = {
   asked: STOPPED_IN_THE_MIDDLE,
   replying: COULD_NOT_FINISH,
@@ -226,6 +226,12 @@ export class OpenMessages {
     const saved = await within(SAVE_WAIT_MS, this.append({ event: 'finished', key, ts: new Date(this.now()).toISOString() }), false);
     if (!saved) this.owed.add(key);
     return saved;
+  }
+
+  /** What an earlier run left without a word to the operator, or was still saying. */
+  async leftOpen() {
+    await this.read();
+    return [...this.untold].map((key) => this.entries.get(key).request).filter(Boolean);
   }
 
   /**

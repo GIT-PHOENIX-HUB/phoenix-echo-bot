@@ -10,6 +10,7 @@ import { promisify } from 'util';
 import { readFile, writeFile, mkdir, readdir, stat } from 'fs/promises';
 import { existsSync } from 'fs';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'path';
+import { lockPath } from './one-copy.js';
 
 const execAsync = promisify(execCb);
 const execFileAsync = promisify(execFileCb);
@@ -116,6 +117,14 @@ function enforceSensitiveWritePolicy(absPath) {
   const base = basename(absPath);
   if (SENSITIVE_WRITE_BASENAMES.has(base)) {
     throw new Error(`Writes to sensitive file require PHOENIX_ALLOW_SENSITIVE_WRITES=true: ${base}`);
+  }
+}
+
+/** To close this file, after reading or writing it, would let go of the lock that keeps a second copy of the bot from starting. */
+async function refuseLockFile(absPath) {
+  const [file, lock] = await Promise.all([absPath, lockPath(runtimeConfig.workspace)].map((path) => stat(path).catch(() => null)));
+  if (file && lock && file.ino === lock.ino && file.dev === lock.dev) {
+    throw new Error('This file is the lock of the running bot. It holds no text and must not be opened');
   }
 }
 
@@ -306,6 +315,7 @@ async function readTool({ path, offset = 1, limit }) {
     throw new Error(`File not found: ${safePath}`);
   }
 
+  await refuseLockFile(safePath);
   const fileStat = await stat(safePath);
   const isTooLarge = fileStat.size > MAX_READ_BYTES;
 
@@ -354,6 +364,7 @@ async function readTool({ path, offset = 1, limit }) {
 async function writeTool({ path, content }) {
   const safePath = resolveWorkspacePath(path);
   enforceSensitiveWritePolicy(safePath);
+  await refuseLockFile(safePath);
 
   // Create parent directories if needed
   const dir = dirname(safePath);

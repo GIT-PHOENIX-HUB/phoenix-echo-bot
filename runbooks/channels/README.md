@@ -119,17 +119,24 @@ the same person there is counted separately; only the ceiling for everyone spans
   crossed off once the answer went out. The operator then gets one of these, once, as a reply to the message:
   - The bot died or was stopped before the answer: "I stopped in the middle of your request. Check what was done, then send it again."
     After a normal stop this comes at once, after a crash at the next start.
-  - It died while the answer was going out: "I could not finish sending you an answer. If you have it, nothing is missing..." Nobody can tell
+  - It died while the answer was going out: "I could not finish sending you an answer. If you have all of it, nothing is missing..." Nobody can tell
     whether the answer arrived, so this one can come after an answer.
   - It was sent before the start: "This message of yours is from before I started, so I did not run it", with the first 200 characters of it.
   - It could not be written down: "Your message was not run". Look at the disk.
 - Telegram's clock and the one of the bot may differ by a minute. What waited at Telegram when the bot began to listen counts as from before.
-- If the bot dies in the moment it says one of these, it is not said again. On a full disk it waits until the disk takes lines again.
+- **The AI does not take up a request that was cut short.** The line "This was cut short. Parts of it may have been done. Do not do it unless
+  asked again." is saved after it in the conversation, once: at a normal stop, or at the next start after a crash. If that failed, the AI gets
+  the line with the next message all the same, and it is saved then.
+- On a full disk these words wait until the disk takes lines again.
+- Known, and left as it is:
+  - If the bot dies again in the moment it says one of these, it is not said again, and the operator hears nothing. To say it twice would be the other choice.
+  - If messages waited at the start and Telegram later begins to count its updates from a lower number, every operator request gets "from before I
+    started" and does not run, until the bot is started again.
 - When neither the answer nor the "Sorry" can be sent to a customer, staff get the message at once, without a restart.
 - Nothing is sent while the bot is off. Staff hear of a crash when it starts again.
 
 ## Two copies by mistake
-- **On the same workspace** the second copy waits up to 10 seconds, in case the first one is just stopping. Then it stops with exit code 1, and
+- **On the same workspace** the second copy waits up to 20 seconds, in case the first one is just stopping. Then it stops with exit code 1, and
   the log says `THIS COPY OF THE BOT STOPS`. It has taken no message. The same happens when its port is taken.
 - The mark is `<workspace>/.phoenix-intake/running.lock`. The system itself holds the lock for the running bot and lets it go when that bot ends, also
   after a crash or a reboot. The file stays, that is normal. **There is never a need to remove it.** If the lock cannot be used at all, the bot starts and
@@ -138,6 +145,9 @@ the same person there is counted separately; only the ceiling for everyone spans
   `TELEGRAM MESSAGES ARE NOT TAKEN HERE`. It tries again about every 15 seconds and takes over when the other one is gone. Stop one of the two.
 - To find out, a start asks Telegram for a second (four at most) before it takes messages. A start within three minutes after the last run in the same
   folder does not, so after a crash nobody waits for it. Another folder does not know what the first one answered in its last half second before a crash.
+- **A bot that stood still for two seconds or more** (a frozen process, a computer that slept) looks first in the same way when it goes on, because
+  another copy may have taken over. What an operator wrote meanwhile does not run, and they hear which, as at a start. Customers are answered.
+- The `read` and `write` tools refuse `running.lock`: when the bot itself opens and closes that file, the system lets the lock go.
 
 ## Danger words
 `src/danger-rules.js` decides, for the bot and the app. No list knows every word. The app also shows a fixed 911 line, and

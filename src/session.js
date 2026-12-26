@@ -142,13 +142,13 @@ export class SessionManager {
   /**
    * Append message to session
    * @param {string} sessionId 
-   * @param {object} message 
+   * @param {...object} messages Written in one go, so a crash never leaves a tool call without its result
    */
-  async append(sessionId, message) {
+  async append(sessionId, ...messages) {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
-    const line = JSON.stringify(message) + '\n';
-    await appendFile(path, line, { encoding: 'utf-8', mode: PRIVATE_FILE });
+    const lines = messages.map((message) => `${JSON.stringify(message)}\n`).join('');
+    await appendFile(path, lines, { encoding: 'utf-8', mode: PRIVATE_FILE });
   }
 
   /**

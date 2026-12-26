@@ -110,6 +110,10 @@ const CLOCK_OFF_MS = 60_000;
 // Two copies on one token. The other one asks again within about half a second after it was cut off.
 const LISTEN_FIRST_MS = 1000;
 const LISTEN_LONGEST_MS = 4000;
+// A copy that stood still this long (a frozen process, a computer that slept) may have been replaced by another one meanwhile.
+const BEAT_MS = 500;
+const STOOD_STILL_MS = 2000;
+const MARK_MS = 60_000;
 const NEW_HERE_MS = 30_000;
 const CONFLICTS_MAX = 10; // in 10 seconds. A copy that only tries again causes one or two, one that never gives way about 25
 const OTHER_COPY_WAIT_MS = [2000, 15_000];
@@ -150,6 +154,10 @@ export class TelegramAdapter {
     this.listeningSince = Date.now();
     this.wasAlone = false; // looked first, and no other copy was there
     this.conflicts = [];
+    this.lastBeat = Date.now();
+    this.lastMark = 0;
+    this.stoodStill = 0; // how many times
+    this.dropQuestion = () => {}; // ends the question to Telegram that is under way
     this.waitedUpTo = -1; // the last update that was waiting when the bot began to listen
     this.fromBefore = new WeakSet(); // those messages
     this.unsafe = new Map(); // update number -> resolves once a crash can no longer lose it
@@ -191,6 +199,8 @@ export class TelegramAdapter {
     this.ready = true;
     this.onReady();
     this.lookedFirst = this.mayListen.then(() => {
+      this.lastBeat = Date.now();
+      setInterval(() => this._beat(), BEAT_MS).unref();
       void this._tellUntold();
       return this._listen(!this.wasHereLately);
     });
@@ -203,6 +213,7 @@ export class TelegramAdapter {
    */
   async _listen(carefully, attempt = 0) {
     if (this.stopped) return;
+    const { stoodStill } = this;
     try {
       this.waitedUpTo = Math.max(this.waitedUpTo, ...await this._lookFirst(carefully));
     } catch (error) {
@@ -218,13 +229,45 @@ export class TelegramAdapter {
       }
     }
     if (this.stopped) return;
+    this._beat();
+    if (stoodStill !== this.stoodStill) {
+      await this._listen(true, attempt); // it may have stood still while it looked
+      return;
+    }
     this.waiting = false;
     this.wasAlone = carefully;
     this.listening = true;
     this.listeningSince = Date.now();
     void Promise.resolve(this.bot.startPolling()).catch((error) => logger.error('Telegram polling error', { error: error.message }));
     logger.info('TelegramAdapter initialized', { polling: true, bot: this.config.botUsername });
+    this._mark();
+  }
+
+  _mark() {
+    this.lastMark = Date.now();
     this.onListening();
+  }
+
+  /** Called often. When it was not called for a while, the bot stood still, and it looks first, as at a start. */
+  _beat() {
+    const now = Date.now();
+    const still = now - this.lastBeat;
+    this.lastBeat = now;
+    if (still >= STOOD_STILL_MS) {
+      this.stoodStill += 1;
+      if (this.listening && !this.stopped) void this._lookAgain(still);
+    } else if (this.listening && now - this.lastMark >= MARK_MS) {
+      this._mark();
+    }
+  }
+
+  async _lookAgain(still) {
+    this.listening = false;
+    logger.warn('The bot stood still for a while. It looks whether another copy took over before it takes messages', { ms: still });
+    const over = Promise.resolve(this.bot.stopPolling()).catch(() => {});
+    this.dropQuestion(new Error('The bot stood still'));
+    await over;
+    await this._listen(true);
   }
 
   /** The numbers of the updates that wait at Telegram. They stay there. */
@@ -328,16 +371,21 @@ export class TelegramAdapter {
    * hangs, a slow answer to one that is not written down) it goes on listening, but asks from the first of those on.
    */
   async _askTelegram(ask, params = {}) {
-    if (this.unsafe.size > 0) await within(DISK_WAIT_MS, Promise.all(this.unsafe.values()));
+    const { stoodStill } = this;
+    const dropped = new Promise((resolve, reject) => { this.dropQuestion = reject; });
+    dropped.catch(() => {});
+    if (this.unsafe.size > 0) await Promise.race([within(DISK_WAIT_MS, Promise.all(this.unsafe.values())), dropped]);
     const next = Number(params.offset) || 0;
     const kept = [...this.unsafe.keys()];
     const from = Math.min(next, ...kept);
     // What comes again from there on is here already.
-    const answer = await ask({ ...params, offset: from }).catch((error) => {
+    const answer = await Promise.race([ask({ ...params, offset: from }), dropped]).finally(() => this._beat()).catch((error) => {
       if (!isOtherCopy(error)) throw error;
-      this._cutOff();
+      if (stoodStill === this.stoodStill) this._cutOff();
       throw new Error(OTHER_COPY); // not the 409 itself: the library would ask again at once
     });
+    // From before it stood still. Another copy may have these. Telegram still keeps them.
+    if (stoodStill !== this.stoodStill) throw new Error('The bot stood still');
     const updates = answer.filter(({ update_id: id }) => id < from || id >= next);
     for (const { update_id: id, message, edited_message: edited } of updates) {
       const msg = message || edited;
@@ -362,7 +410,7 @@ export class TelegramAdapter {
         await this._withoutChat(received);
         return;
       }
-      const msg = { ...received, chat, uid: uidOf(received, this.config.botToken), safe, fromBefore: this.fromBefore.has(received) };
+      const msg = { ...received, chat, uid: uidOf(received, this.config.botToken), safe, fromBefore: this.fromBefore.has(received), stoodStill: this.stoodStill };
       const key = `${chat.id} ${msg.uid}`;
       while (this.handled.has(key)) if (await this.handled.get(key)) return;
       const run = handle(msg);
@@ -546,11 +594,14 @@ export class TelegramAdapter {
   async _takeRequest(msg) {
     if (!this.openMessages?.request) return null;
     const isOperator = this.isOperator(msg.chat.id); // only an operator's chat can run anything
-    const skipped = isOperator && this._isFromBefore(msg);
+    let skipped = isOperator && this._isFromBefore(msg);
     const request = await this.openMessages.request(
       { channel: 'Telegram', chatId: String(msg.chat.id), messageId: String(msg.message_id || ''), uid: msg.uid }, skipped ? 'skipped' : 'asked'
     );
     const { state } = request;
+    this._beat();
+    // It stood still with this message in hand. Another copy may have had it, or the operator sent it again.
+    if (isOperator && msg.stoodStill !== this.stoodStill) skipped = true;
     if (state !== 'unsaved') msg.safe?.();
     if (state === 'new' && !skipped) return request;
     if (state === 'unsaved' && !isOperator) return null;
