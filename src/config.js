@@ -41,6 +41,7 @@ const DEFAULT_CONFIG = {
       botToken: '',
       pollIntervalMs: 300,
       miniAppUrl: '',
+      apiBaseUrl: '',
       operatorChatIds: []
     },
     teams: {
@@ -269,6 +270,9 @@ export async function loadConfig(options = {}) {
   }
   if (process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN) {
     config.channels.miniApp.allowedOrigin = process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN;
+  }
+  if (process.env.PHOENIX_TELEGRAM_API_BASE_URL) {
+    config.channels.telegram.apiBaseUrl = process.env.PHOENIX_TELEGRAM_API_BASE_URL;
   }
   if (process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID) {
     config.channels.miniApp.notifyChatId = process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID;

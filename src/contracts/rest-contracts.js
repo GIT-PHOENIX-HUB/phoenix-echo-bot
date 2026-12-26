@@ -34,7 +34,7 @@ export const ERROR_CODES = {
 // ── Auth Methods by Surface ──
 export const AUTH_METHODS = {
   COMMAND_APP:       'MSAL bearer token (Azure AD)',
-  MINI_APP_SUBMIT:   'Telegram initData validation (X-Telegram-Init-Data header)',
+  MINI_APP_CUSTOMER: 'Telegram initData validation (X-Telegram-Init-Data header)',
   MINI_APP_INTERNAL: 'Gateway token/bearer; not a public browser surface',
   GATEWAY_INTERNAL:  'Token/bearer (X-Phoenix-Token header)'
 };
@@ -53,8 +53,8 @@ export const ENDPOINTS = {
   'GET /health':                   'Health check (no auth)',
   'POST /api/messages':            'Teams Bot Framework (adapter auth)',
   // MiniApp
-  'POST /api/miniapp/submit':      'MiniApp submission (MINI_APP_SUBMIT)',
-  'POST /api/miniapp/chat':        'MiniApp chat (MINI_APP_INTERNAL)',
+  'POST /api/miniapp/submit':      'MiniApp submission (MINI_APP_CUSTOMER)',
+  'POST /api/miniapp/chat':        'MiniApp question (MINI_APP_CUSTOMER)',
   'GET /api/miniapp/products':     'Product catalog (MINI_APP_INTERNAL)',
   'GET /api/miniapp/nec':          'NEC code lookup (MINI_APP_INTERNAL)',
   'POST /api/miniapp/quotes':      'Quote request (MINI_APP_INTERNAL)',

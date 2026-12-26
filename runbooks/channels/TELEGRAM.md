@@ -6,12 +6,20 @@ Customer-facing lane: chat with customers, Mini App sign-in, estimates, scheduli
 ## Current state — REAL adapter
 `src/adapters/telegram-adapter.js` is instantiated by `src/index.js` and uses Telegram Bot API long polling.
 It handles text/voice, registered slash commands that open `channels.telegram.miniAppUrl`, and
-`web_app_data` fallback persistence. The orphaned `src/channels/telegram.js` is not the running adapter.
+`web_app_data` fallback persistence. The commands use inline buttons, because an app opened from a
+reply-keyboard button gets no signed data and could not submit or chat.
+
+**Everyone is a customer unless listed.** Customers get a short public assistant with no tools and no
+private notes. Only chat IDs in `channels.telegram.operatorChatIds` get the full assistant, which can run
+commands on the host. List private chats only: listing a group gives those tools to everyone in it.
+ The orphaned `src/channels/telegram.js` is not the running adapter.
 
 ## Config (names only — values live in env/vault)
 - `channels.telegram.enabled` (default false)
 - `channels.telegram.botToken` ← env `PHOENIX_TELEGRAM_BOT_TOKEN`
 - `channels.telegram.pollIntervalMs` (default 300)
+- `channels.telegram.operatorChatIds` ← env `PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS` (comma separated; default none)
+- `channels.telegram.apiBaseUrl` ← env `PHOENIX_TELEGRAM_API_BASE_URL` (leave blank for normal Telegram)
 - `channels.telegram.miniAppUrl` ← env `PHOENIX_TELEGRAM_MINIAPP_URL` — Web App buttons for the registered commands
 - `runtime.baseUrl` — the Phoenix runtime the intake forward targets (`http://127.0.0.1:9120`)
 
@@ -22,7 +30,7 @@ It handles text/voice, registered slash commands that open `channels.telegram.mi
 
 ## Verify
 - Send the bot a DM → agent replies on the Telegram channel.
-- Launch the Mini App → submit a service request → bot log shows `MiniApp submission received` then the runtime forward. On a 502/network failure, a keyboard-button launch can deliver `tg.sendData`; the active adapter confirms receipt only after appending the normalized request to its durable fallback session.
+- Launch the Mini App → submit a service request → bot log shows `MiniApp submission received` then the runtime forward. On a 502 the app says so and offers a retry. A launch from a keyboard button set up elsewhere uses `tg.sendData`; the adapter confirms only after saving it to the fallback session.
 - `curl -s localhost:18790/health` (bot up) and `curl -s localhost:9120/healthz` (runtime up).
 ## Disable / rollback
 Set `channels.telegram.enabled` to `false` and restart to stop polling. Mini App HTTP routes have their own

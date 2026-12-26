@@ -31,6 +31,15 @@ npm start
 
 Then open http://localhost:18790 for the webchat interface.
 
+## Checks
+
+```bash
+PUPPETEER_SKIP_DOWNLOAD=1 npm ci
+npm run check   # lint and tests; stand-ins only, no real service or key
+```
+
+Rules for agents are in `AGENTS.md`. Each channel has a runbook in `runbooks/channels/`.
+
 ## Architecture
 
 ```

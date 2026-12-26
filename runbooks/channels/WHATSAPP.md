@@ -13,6 +13,8 @@ channels offline.
 - `channels.whatsapp.enabled` (default false)
 - `channels.whatsapp.sessionDir` (default `~/.phoenix-echo/whatsapp-session`)
 - `channels.whatsapp.allowedGroupIds` (default empty; exact WhatsApp group IDs)
+- `channels.whatsapp.operatorChatIds` ← env `PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS`: exact chat IDs that get the
+  full assistant with tools. Everyone else, including allowed groups, is treated as a customer.
 - env `PHOENIX_WHATSAPP_ENABLED`
 - env `PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS` (comma-separated exact group IDs)
 

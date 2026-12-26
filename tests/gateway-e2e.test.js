@@ -14,7 +14,8 @@ import {
   signInitData,
   startGateway,
   startStandInModel,
-  startStandInRuntime
+  startStandInRuntime,
+  startStandInTelegram
 } from './helpers/stand-ins.js';
 
 const fixtures = JSON.parse(
@@ -286,4 +287,84 @@ test('with the mini app switched off its routes do not exist', async () => {
   } finally {
     await gateway.close();
   }
+});
+
+describe('Telegram through the running gateway', () => {
+  let telegram;
+  let runtime;
+  let model;
+  let gateway;
+  before(async () => {
+    [telegram, runtime, model] = await Promise.all([
+      startStandInTelegram(), startStandInRuntime(), startStandInModel()
+    ]);
+    gateway = await startGateway({
+      runtimeUrl: runtime.url,
+      modelUrl: model.url,
+      env: {
+        PHOENIX_TELEGRAM_ENABLED: 'true',
+        PHOENIX_TELEGRAM_API_BASE_URL: telegram.url,
+        PHOENIX_TELEGRAM_MINIAPP_URL: 'https://miniapp.example/miniapp/',
+        PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS: '42',
+        PHOENIX_MINIAPP_NOTIFY_CHAT_ID: '99'
+      }
+    });
+  });
+  after(async () => {
+    await gateway?.close();
+    await Promise.all([telegram, runtime, model].map((server) => server?.close()));
+  });
+  beforeEach(() => {
+    telegram.state.sent.length = 0;
+    model.state.requests.length = 0;
+    model.state.mode = 'ok';
+  });
+
+  test('a customer message gets one answer from an assistant with no tools', async () => {
+    telegram.deliver(7, { text: 'Do you install EV chargers?' });
+    const sent = await telegram.waitForSent(1);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].chat_id, '7');
+    assert.equal(model.state.requests[0].tools, undefined);
+  });
+
+  test('a listed operator keeps the full assistant', async () => {
+    telegram.deliver(42, { text: 'status' });
+    await telegram.waitForSent(1);
+    assert.ok(model.state.requests[0].tools.some((tool) => tool.name === 'exec'));
+  });
+
+  test('a customer never sees why the assistant failed', async () => {
+    model.state.mode = 'down';
+    telegram.deliver(8, { text: 'hello' });
+    const [sent] = await telegram.waitForSent(1);
+    assert.match(sent.text, /Sorry/);
+    assert.doesNotMatch(sent.text, /secret model detail/);
+  });
+
+  test('an accepted request sends one staff note, and a repeat sends none', async () => {
+    const send = () => fetch(`${gateway.url}/api/miniapp/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': signInitData() },
+      body: JSON.stringify(fixtures.maintenance_request)
+    });
+    assert.equal((await send()).status, 200);
+    assert.equal((await send()).status, 200);
+    const sent = await telegram.waitForSent(1);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].chat_id, '99');
+    assert.match(sent[0].text, /Gate code needed/);
+  });
+
+  test('a request sent from a keyboard-button launch is saved and confirmed', async () => {
+    telegram.deliver(9, {
+      web_app_data: { button_text: 'Open', data: JSON.stringify(fixtures.service_request) }
+    });
+    const sent = await telegram.waitForSent(2);
+    assert.deepEqual(sent.map((message) => message.chat_id).sort(), ['9', '99']);
+    const saved = await readFile(
+      join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-9.jsonl'), 'utf8'
+    );
+    assert.match(saved, /Panel hums at night/);
+  });
 });

@@ -8,7 +8,7 @@ Shane's ruling (2/60): the echo bot is the connection between all terminals — 
 | [TEAMS](TEAMS.md) | REAL (Bot Framework, /api/messages) | Employee |
 | [WHATSAPP](WHATSAPP.md) | REAL (WhatsApp-Web bridge, QR session) | Customer |
 | [OUTLOOK](OUTLOOK.md) | SCAFFOLD — do not enable expecting behavior | Company mail |
-| [MINI-APP](MINI-APP.md) | LIVE routes (submit→runtime intake, chat→agent) + thin wrapper | Customer |
+| [MINI-APP](MINI-APP.md) | REAL routes: submit goes to runtime intake, chat goes to the customer assistant | Customer |
 | [COMMAND-APP](COMMAND-APP.md) | App goes runtime-direct; bot layer scaffold (convergence = design call) | Employee |
 
 Shared substrate: the bot serves on `:18790`; the Phoenix runtime it fronts is `phoenix.runtime.app:gateway` on `:9120` (`runtime{}` block in config). Secrets: slots only, vault-held, never committed.

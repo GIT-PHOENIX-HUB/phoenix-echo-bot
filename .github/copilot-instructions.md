@@ -22,7 +22,7 @@ npm run dev
 
 The server listens at `http://localhost:18790` by default.
 
-> **No formal test suite exists yet.** Validate changes by booting the server (`npm start`) and exercising the relevant code path manually or via `curl`. The CI workflow in `.github/workflows/full-build-ci.yml` runs `npm run check` in the `Full-build/` subdirectory — run that against any changes made under `Full-build/`.
+> Run `npm run check` (lint and tests) on every change. The older CI workflow in `.github/workflows/full-build-ci.yml` runs `npm run check` in the `Full-build/` subdirectory — run that against any changes made under `Full-build/`.
 
 ---
 
@@ -83,7 +83,7 @@ phoenix-echo-gateway/
 7. Workspace boundary enforcement: `read/write/list/search` must stay inside the workspace path
 8. Dangerous shell patterns blocked in `exec` tool
 9. Sensitive filenames (`.env`, auth configs) require `PHOENIX_ALLOW_SENSITIVE_WRITES=true`
-10. Gateway token auth required on all `/api/*` and `WS /ws` endpoints (except `/api/messages` for Teams Bot Framework)
+10. Gateway token auth required on all `/api/*` and `WS /ws` endpoints (except `/api/messages` for Teams Bot Framework, and Mini App submit/chat, which need a Telegram signature)
 11. Correlation IDs (`x-request-id`) propagated through all HTTP flows
 12. No leftover debug `console.log` — use the structured logger
 

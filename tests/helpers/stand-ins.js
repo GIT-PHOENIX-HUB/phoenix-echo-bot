@@ -125,6 +125,54 @@ export async function startStandInModel() {
   return { state, url: `http://127.0.0.1:${port}`, close: closer(server) };
 }
 
+/** Stand-in for Telegram. `deliver` queues a message from a made-up chat. */
+export async function startStandInTelegram() {
+  const state = { sent: [], updates: [], nextUpdate: 1 };
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const form = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
+    const method = req.url.split('?')[0].split('/').at(-1);
+    let result = true;
+    if (method === 'getUpdates') {
+      result = state.updates.splice(0);
+      if (result.length === 0) await new Promise((done) => setTimeout(done, 50));
+    } else if (method === 'sendMessage') {
+      state.sent.push(form);
+      result = { message_id: state.sent.length, date: 0, chat: { id: Number(form.chat_id) }, text: form.text };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, result }));
+  });
+  const port = await listen(server);
+  return {
+    state,
+    url: `http://127.0.0.1:${port}`,
+    close: closer(server),
+    deliver(chatId, message) {
+      state.updates.push({
+        update_id: state.nextUpdate++,
+        message: {
+          message_id: state.nextUpdate,
+          date: 0,
+          chat: { id: chatId, type: 'private' },
+          from: { id: chatId, first_name: 'Test' },
+          ...message
+        }
+      });
+    },
+    async waitForSent(count) {
+      const deadline = Date.now() + 5000;
+      while (state.sent.length < count && Date.now() < deadline) {
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      // Leave time for an unwanted extra message to show up.
+      await new Promise((done) => setTimeout(done, 200));
+      return state.sent;
+    }
+  };
+}
+
 async function freePort() {
   const server = createServer();
   const port = await listen(server);

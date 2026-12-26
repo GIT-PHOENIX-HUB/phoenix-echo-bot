@@ -1,0 +1,29 @@
+# Rules for agents working in this repo
+
+This is the gateway behind Phoenix Electric's Telegram, Teams, WhatsApp and mini app channels.
+It talks to real customers, and its operator assistant can run commands on the host.
+
+## Hard rules
+- This repo is public. Never commit customer data, keys, tokens, internal addresses, private prices
+  or staff details. Config files hold `env:NAME` references only.
+- No deletion. Move a replaced file to `archive/<name>-<date>/` with a short README saying why.
+- No force push, no direct commits to `main`. Open a draft pull request; Shane decides merges.
+- Never deploy, message a real person or touch a running bot from here.
+
+## Safety lines in the code
+- A customer never gets tools or the workspace prompt. `audience: 'customer'` in
+  `src/index.js` decides this; `src/channel-handlers.js` sets it. Unknown chats are customers.
+- `src/customer-prompt.js` holds only facts already public in the mini app.
+- A customer route needs a real, fresh Telegram signature (`src/http-auth.js`).
+- Never tell a customer something was received unless the runtime accepted it, or it was saved.
+- Customer-facing errors never include internal details.
+
+## Working here
+- Node 22, plain JavaScript modules. `PUPPETEER_SKIP_DOWNLOAD=1 npm ci`, then `npm run check`.
+- Tests use the built-in `node:test`. Write the failing test first.
+- `tests/helpers/stand-ins.js` has a stand-in runtime, AI model and Telegram server, and starts the
+  real gateway against them. Use those, never a real service or a paid key.
+- `tests/fixtures/miniapp-submissions.json` is the contract with phoenix-electric-miniapp
+  (`contract/submissions.json` there). Change both together.
+- The live adapters are `src/adapters/` plus `src/channels/whatsapp.js`. The other files in
+  `src/channels/` are not started by the gateway; see `runbooks/channels/`.

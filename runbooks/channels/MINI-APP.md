@@ -3,39 +3,57 @@
 ## Purpose + scope (ruling 2/60)
 The integration layer between the Telegram Mini App (`phoenix-electric-miniapp`) and the hub: customer estimates, scheduling requests, questions, app sign-in.
 
-## Current state — LIVE submission route + thin adapter
-- `src/miniapp-routes.js` (REAL, gated by `channels.miniApp.enabled` in `src/index.js`):
-  - `POST /api/miniapp/submit` translates the live client types `service_request`, `generator_lead`, and
-    `maintenance_request` to the runtime `/v1/intake/*` models. Missing/unknown types return 400.
-  - The gateway validates Telegram `initData` HMAC and one-hour freshness before granting the public submit
-    exemption, then forwards it for runtime revalidation. It also forwards `X-Request-Id` and aborts after
-    `runtime.timeoutMs` (502) instead of hanging.
-  - Only a valid Telegram submission is exempt from the private gateway token. The browser never receives
-    that token.
-  - Cross-origin use requires one exact `channels.miniApp.allowedOrigin`; blank means same-origin proxy only.
-  - Telegram `sendData` fallback is consumed by the active adapter and appended durably to
-    `.phoenix-sessions/miniapp-fallback-<chat>.jsonl` for follow-up; it is not falsely reported as a runtime write.
-- `POST /api/miniapp/chat` routes through the bot agent, while `products` / `nec` / `quotes` / `job-status`
-  remain honest empty stubs. Those non-submit routes still use gateway-token auth.
-- `src/channels/mini-app.js` (~40 lines) is a scaffold wrapper — the routes above are the real surface.
+## Current state: built, tested against stand-ins
+`src/miniapp-routes.js`, on only when `channels.miniApp.enabled` is true:
+
+- `POST /api/miniapp/submit` sends `service_request`, `generator_lead` and `maintenance_request` to the
+  runtime's `/v1/intake/*`.
+  - Bad details: 400 with a message for each field in `data.fields`. Nothing is forwarded.
+  - Same `submissionId` again: the first receipt comes back with `duplicate: true`, for 24 hours and
+    across restarts. The same ID with different details gets 409.
+  - Runtime down or slower than `runtime.timeoutMs`: 502. The app offers a retry with the same ID.
+    `Idempotency-Key` is sent too, but **whether the runtime uses it is not known here**. If it does not,
+    a request it accepted after the timeout can be stored twice.
+- `POST /api/miniapp/chat` answers a question. The assistant has no tools and does not see the workspace
+  notes. Each Telegram user has their own conversations. Failures return 502, never internal wording.
+- Both need a real Telegram signature less than an hour old. The gateway token is never in the browser.
+- `products`, `nec`, `quotes` and `job-status` are empty stubs behind the gateway token.
+
+`src/channels/mini-app.js` is not used.
+
+## Details the runtime cannot store
+Runtime intake has no field for maintenance notes, the preferred day, the circuits a customer picked or
+a map location sent along with an address. They are kept on the bot host in
+`.phoenix-sessions/miniapp-intake.jsonl` and included in the staff note below. **With the staff note off,
+someone has to read that file, or those details are missed.** The file holds customer information.
+
+## Staff note
+Set `channels.miniApp.notifyChatId` to send each accepted request to one Telegram chat. It is off by
+default, needs Telegram enabled, and is not sent for repeats. Check first whether the runtime already
+notifies staff, or they will hear twice.
 
 ## Config (names only)
-- `runtime.baseUrl` / env `PHOENIX_RUNTIME_URL` — runtime intake target
-- `runtime.timeoutMs` / env `PHOENIX_RUNTIME_TIMEOUT_MS` — positive upstream timeout
-- `channels.miniApp.enabled` / env `PHOENIX_MINIAPP_ENABLED` — opt-in; default false
-- `channels.miniApp.allowedOrigin` / env `PHOENIX_MINIAPP_ALLOWED_ORIGIN`
+- `runtime.baseUrl` / env `PHOENIX_RUNTIME_URL`: runtime intake target
+- `runtime.token` / env `PHOENIX_RUNTIME_TOKEN`: sent as `X-Phoenix-Token` when set
+- `runtime.timeoutMs` / env `PHOENIX_RUNTIME_TIMEOUT_MS`: positive upstream timeout
+- `channels.miniApp.enabled` / env `PHOENIX_MINIAPP_ENABLED`: default false
+- `channels.miniApp.allowedOrigin` / env `PHOENIX_MINIAPP_ALLOWED_ORIGIN`: blank means same origin only
+- `channels.miniApp.notifyChatId` / env `PHOENIX_MINIAPP_NOTIFY_CHAT_ID`: blank means off
+- `channels.telegram.botToken`: also needed here, to check customer signatures
 - `channels.telegram.miniAppUrl` / env `PHOENIX_TELEGRAM_MINIAPP_URL`
 
-## Verify
-- Same-origin unauthenticated probe: `curl -s -X POST localhost:18790/api/miniapp/submit -H 'Content-Type: application/json' -d '{"type":"service_request"}'` → 401 without valid Telegram init data.
-- Configured cross-origin probe: preflight from the exact allowed origin returns 204 and only that origin is echoed.
-- With the real Mini App (fresh valid initData): gateway HMAC passes, the runtime revalidates, and a valid
-  intake returns 2xx with the allowlisted runtime receipt fields inside `data.receipt`.
-- Stop the runtime: the request returns bounded 502; a Telegram keyboard-button launch can deliver `sendData`,
-  which produces a bot confirmation and a durable fallback session entry.
+## Enable
+1. Set the bot token, runtime address and `PHOENIX_MINIAPP_ENABLED=true` on the host.
+2. Restart the bot. The log says `Mini App routes enabled`.
+3. Do the checks below before sending customers to it.
 
-## Known next build (gap-map)
-Customer chat UI in the Mini App itself — the bot's `/api/miniapp/chat` endpoint already exists and works; the app has no screen for it yet.
+## Verify
+- `npm test` runs the whole path against stand-ins.
+- Unsigned request: `curl -s -X POST localhost:18790/api/miniapp/submit -H 'Content-Type: application/json' -d '{"type":"service_request"}'` → 401 without valid Telegram init data.
+- From the real app: send one test request. Expect a receipt on screen and the record in the runtime.
+- Send one with a bad phone number: the app points at the phone field.
+- Stop the runtime and send one: the app says it was not sent and offers a retry.
+
 ## Disable / rollback
 Set `channels.miniApp.enabled` or `PHOENIX_MINIAPP_ENABLED` to `false` and restart. The bot logs
 `Mini App routes disabled by configuration`; the submit/chat/stub routes are not registered.

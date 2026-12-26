@@ -22,7 +22,9 @@ export function buildTelegramPollingOptions(config = {}) {
       interval,
       params: { timeout: 30 }
     },
-    request: { timeout: 45000 }
+    request: { timeout: 45000 },
+    // Only for a self-hosted Bot API server, or a stand-in under test.
+    ...(config.apiBaseUrl ? { baseApiUrl: config.apiBaseUrl } : {})
   };
 }
 
