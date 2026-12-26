@@ -164,11 +164,15 @@ export class IntakeLedger {
 
     if (offer && this.needsAlert(record) && (fresh || record.runtime === 'refused')) {
       const { runtime, receipt = null } = await offer(record);
-      const alertWanted = runtime !== 'accepted' || Boolean(this.alerts && !this.alerts.problem());
+      // Not saved on the bot: staff are told even when the runtime took it, because nothing here can replay it.
+      const alertWanted = runtime !== 'accepted' || Boolean(this.store && !record.saved) || Boolean(this.alerts && !this.alerts.problem());
       Object.assign(record, { runtime, receipt, alertWanted });
       await this.write({ event: 'runtime', key: record.key, reference: record.reference, runtime, receipt, alertWanted });
     }
 
+    if (this.store && !record.saved && !this.alerts) {
+      logger.error('A CUSTOMER REQUEST WAS NOT SAVED AND NO STAFF ALERT IS SET UP. Only the runtime may have it', { reference: record.reference, runtime: record.runtime });
+    }
     if (this.needsAlert(record) && this.alerts) {
       const delivery = this.alerts.deliver(this.alertFor(record));
       // Once the runtime has it, the customer's answer does not wait for the note.

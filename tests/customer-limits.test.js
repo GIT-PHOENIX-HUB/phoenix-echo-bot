@@ -225,7 +225,9 @@ describe('who and what is limited', () => {
     let id = 0;
     const pass = (more) => passToStaff({ channel: 'Telegram', chatId: '5', messageId: String(id += 1), what: 'photo', ...more });
     assert.equal((await pass()).ok, true);
-    assert.equal((await pass()).ok, false);
+    // Past the limit it is still saved, and staff get one line of it.
+    assert.equal((await pass()).ok, true);
+    assert.equal(taken.at(-1).request.summaryOnly, true);
     assert.equal((await pass({ what: 'emergency words', text: 'gas leak' })).ok, true);
     assert.equal((await pass({ text: 'my panel is smoking' })).ok, true);
     assert.equal((await pass({ what: 'voice message' })).ok, true);
@@ -278,7 +280,8 @@ test('limits come from config, and a bad value falls back to the safe default in
   const dir = await newDir();
   const file = join(dir, 'config.json');
   const keys = ['PHOENIX_CONFIG_PATH', 'PHOENIX_CUSTOMER_MESSAGES_PER_HOUR', 'PHOENIX_CUSTOMER_MESSAGES_PER_DAY',
-    'PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY', 'PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH', 'PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS'];
+    'PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY', 'PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH', 'PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS',
+    'PHOENIX_CUSTOMER_MESSAGES_BUSY_DAY', 'PHOENIX_CUSTOMER_FIRST_MESSAGES_KEPT'];
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const read = async (customerLimits, env = {}) => {
     for (const key of keys) delete process.env[key];
@@ -286,7 +289,7 @@ test('limits come from config, and a bad value falls back to the safe default in
     await writeFile(file, JSON.stringify(customerLimits === undefined ? {} : { customerLimits }));
     return (await loadConfig({ projectRoot: dir })).config.customerLimits;
   };
-  const defaults = { perPersonPerHour: 20, perPersonPerDay: 50, everyonePerDay: 300, maxMessageLength: 2000, exemptIds: [] };
+  const defaults = { perPersonPerHour: 20, perPersonPerDay: 50, everyonePerDay: 300, busyDayPerPerson: 10, firstMessagesKept: 3, maxMessageLength: 2000, exemptIds: [] };
   try {
     assert.deepEqual(await read(undefined), defaults);
     for (const bad of [0, -1, '', 'lots', null]) {
@@ -298,7 +301,7 @@ test('limits come from config, and a bad value falls back to the safe default in
     assert.deepEqual(await read({ everyonePerDay: 12 }, {
       PHOENIX_CUSTOMER_MESSAGES_PER_HOUR: '1', PHOENIX_CUSTOMER_MESSAGES_PER_DAY: '2',
       PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY: '3', PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH: '4', PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS: '5, 6'
-    }), { perPersonPerHour: 1, perPersonPerDay: 2, everyonePerDay: 3, maxMessageLength: 4, exemptIds: ['5', '6'] });
+    }), { perPersonPerHour: 1, perPersonPerDay: 2, everyonePerDay: 3, busyDayPerPerson: 10, firstMessagesKept: 3, maxMessageLength: 4, exemptIds: ['5', '6'] });
   } finally {
     for (const key of keys) {
       if (before[key] === undefined) delete process.env[key];

@@ -28,7 +28,8 @@
     "recommendedKW": 14,
     "alternative": "16kW Guardian",
     "estimatedTotal": 13517.76,
-    "exceedsTool": false
+    "exceedsTool": false,
+    "closeToRating": false
   },
   "maintenance_request": {
     "submissionId": "33333333-3333-4333-8333-333333333333",

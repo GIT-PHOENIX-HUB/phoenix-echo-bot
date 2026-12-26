@@ -5,7 +5,7 @@
  * text on purpose: customer input is never parsed as Telegram markup.
  */
 
-import { looksLikeEmergency } from './emergency.js';
+import { dangerLevelOfAll } from './emergency.js';
 import { submissionKind } from './miniapp-validate.js';
 
 const CATEGORIES = {
@@ -46,14 +46,27 @@ export function completeRequest(data) {
   }
   if (Array.isArray(data?.circuits)) request.circuits = data.circuits.slice(0, 40).map((item) => clean(item, 60));
   if (data?.exceedsTool === true) request.exceedsTool = true;
+  if (data?.closeToRating === true) request.closeToRating = true;
   const { lat, lng } = data?.location || {};
   if (Number.isFinite(lat) && Number.isFinite(lng)) request.location = { lat, lng };
   return request;
 }
 
-export function isEmergencyRequest(data) {
-  return data?.urgency === 'emergency' || looksLikeEmergency(`${data?.notes || ''}\n${data?.description || ''}\n${data?.text || ''}`);
+/** 'certain', 'possible' or 'none', from the urgency the customer picked and every word they typed. */
+export function requestDanger(data) {
+  if (data?.urgency === 'emergency') return 'certain';
+  return dangerLevelOfAll([data?.notes, data?.description, data?.text, data?.generatorModel, data?.model, data?.address].filter(Boolean).join('\n'));
 }
+
+export function isEmergencyRequest(data) {
+  return requestDanger(data) === 'certain';
+}
+
+const HEADINGS = { certain: '🚨 POSSIBLE EMERGENCY: call now', possible: '👀 PLEASE LOOK: this may be about danger' };
+const short = (request, reference) => {
+  const from = [clean(request.name, 60), `${clean(request.channel, 40)} ${clean(request.chatId, 80)}`, request.username && `@${clean(request.username, 60)}`];
+  return `• ${reference} ${from.filter(Boolean).join(', ')}: ${clean(request.text, 100) || clean(request.what, 60)}`;
+};
 
 const HOME_SIZES = {
   over_4500: () => '⚠️ OVER 4,500 sq ft. The app gave no size: an electrician must size this one',
@@ -66,13 +79,17 @@ function homeSizeText(data) {
   return sqft > 0 ? `${sqft} sq ft${data.homeSize ? ' (the top of the range they picked)' : ''}` : 'not given';
 }
 
+function shownSize(data) {
+  if (data.closeToRating) return 'no size and no price. The load comes close to what the nearest unit is rated for, and altitude, fuel and motor starting are not counted. An electrician must size it';
+  if (data.exceedsTool) return `no size, the ${data.homeSize === 'over_4500' ? 'home' : 'load'} is larger than the app covers`;
+  return `Generac ${data.recommended || 'unknown'}`;
+}
+
 function generatorLines(data) {
   const watts = Number(data.load_watts ?? data.totalLoadWatts ?? 0);
   const lines = [
     'GENERATOR LEAD (app estimate, an electrician must confirm)',
-    data.exceedsTool
-      ? `Customer was shown: no size, the ${data.homeSize === 'over_4500' ? 'home' : 'load'} is larger than the app covers`
-      : `Customer was shown: Generac ${data.recommended || 'unknown'}`
+    `Customer was shown: ${shownSize(data)}`
   ];
   if (data.estimatedTotal) lines.push(`Total shown: $${data.estimatedTotal.toFixed(2)}`);
   if (!data.exceedsTool && data.recommendedKW * 1000 < watts) {
@@ -130,7 +147,9 @@ function whereItIs({ runtime, receipt, saved }) {
 export function formatStaffNote(record) {
   const data = record.request;
   const lines = [];
-  if (isEmergencyRequest(data)) lines.push('🚨 POSSIBLE EMERGENCY: call now');
+  if (data.summaryOnly) return formatStaffNotes([record]);
+  const danger = requestDanger(data);
+  if (HEADINGS[danger]) lines.push(HEADINGS[danger]);
   // Who to call and the receipt come first, so a long note can never push them out.
   if (record.reference) lines.push(`Reference: ${record.reference}`);
   if (data.name) lines.push(`👤 ${clean(data.name, 100)}`);
@@ -148,6 +167,13 @@ export function formatStaffNote(record) {
 
 /** One note for several messages, so a lot of them does not flood staff. */
 export function formatStaffNotes(records) {
+  if (records.every(({ request }) => request.summaryOnly)) {
+    return [
+      `${records.length === 1 ? '1 more message' : `${records.length} more messages`} saved in full on the bot. Only a line of each is sent, because this chat passed the hourly number of notes:`,
+      ...records.map(({ request, reference }) => short(request, reference)),
+      'Please check the chat.'
+    ].join('\n').slice(0, TELEGRAM_LIMIT);
+  }
   if (records.length === 1) return formatStaffNote(records[0]);
   const danger = records.some(({ request }) => isEmergencyRequest(request));
   const lines = [

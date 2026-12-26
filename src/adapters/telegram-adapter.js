@@ -7,7 +7,7 @@
 
 import TelegramBot from 'node-telegram-bot-api';
 import { getDefaultLogger } from '../logger.js';
-import { DANGER_LINE, SAFETY_FIRST, looksLikeEmergency } from '../emergency.js';
+import { DANGER_LINE, SAFETY_FIRST, dangerLevelOfAll, warningFor } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
 import { handleTelegramCommand } from './telegram-commands.js';
 
@@ -124,7 +124,7 @@ export class TelegramAdapter {
         }
         // '/service my panel is on fire' needs the warning, not a menu.
         // A plain '/help' is the menu.
-        if (msg.text?.startsWith('/') && !looksLikeEmergency(msg.text.replace(/^\/\S+/, ''))) {
+        if (msg.text?.startsWith('/') && dangerLevelOfAll(msg.text.replace(/^\/\S+/, '')) === 'none') {
           const handled = await handleTelegramCommand(
             this.bot,
             msg,
@@ -146,8 +146,26 @@ export class TelegramAdapter {
       } catch (error) {
         logger.error('Telegram message error', { chatId: msg.chat.id, error: error.message });
         try {
-          const danger = looksLikeEmergency([msg.text, msg.caption, msg.web_app_data?.data].join('\n'));
-          await this.bot.sendMessage(msg.chat.id, `${danger ? SAFETY_FIRST : DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
+          const warning = warningFor(dangerLevelOfAll([msg.text, msg.caption, msg.web_app_data?.data].join('\n')));
+          await this.bot.sendMessage(msg.chat.id, `${warning || DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
+        } catch (e) { /* best effort */ }
+      }
+    });
+
+    // A message changed into one about danger is treated as a new message: the person gets the
+    // 911 message and staff are alerted. Any other edit was answered already and is left alone.
+    this.bot.on('edited_message', async (msg) => {
+      try {
+        const text = msg.text || msg.caption || '';
+        if (dangerLevelOfAll(text) === 'none') return;
+        // Its own ID, so the staff note is not taken for a repeat of the first one.
+        const edited = { ...msg, message_id: `${msg.message_id}-edit-${msg.edit_date || 0}` };
+        if (msg.text) await this._handleTextMessage(edited);
+        else await this._handleMedia(edited);
+      } catch (error) {
+        logger.error('Telegram edited message error', { chatId: msg.chat?.id, error: error.message });
+        try {
+          await this.bot.sendMessage(msg.chat.id, `${SAFETY_FIRST}\n\nSorry, that did not work. Please call us at ${OFFICE_PHONE}.`);
         } catch (e) { /* best effort */ }
       }
     });

@@ -38,7 +38,8 @@ import { IntakeStore } from './intake-store.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk } from './customer-messages.js';
-import { looksLikeEmergency } from './emergency.js';
+import { DANGER_LINE, dangerLevel } from './emergency.js';
+import { OFFICE_PHONE } from './office.js';
 import { formatStaffNotes } from './miniapp-notify.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
 import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
@@ -438,21 +439,33 @@ app.use(express.static(join(PROJECT_ROOT, 'public')));
 
 // Rate limiting (protects AI spend + reduces abuse). WebSocket message-rate should be handled separately.
 // A danger message in the app chat always gets through. Past the customer limits it costs no AI call.
-const isDangerInAppChat = (req) => req.method === 'POST'
-  && /^\/api\/miniapp\/chat\/?$/i.test(req.originalUrl.split('?')[0])
-  && looksLikeEmergency(req.body?.message);
+// This runs before sign-in, so nobody may make it slow: only the first part of the message is read, and once.
+const DANGER_CHECK_MAX = 4000;
+const isAppChat = (req) => req.method === 'POST' && /^\/api\/miniapp\/chat\/?$/i.test(req.originalUrl.split('?')[0]);
+function dangerInAppChat(req) {
+  if (req.appChatDanger === undefined) {
+    const message = req.body?.message;
+    req.appChatDanger = isAppChat(req) && typeof message === 'string' && dangerLevel(message.slice(0, DANGER_CHECK_MAX)) !== 'none';
+  }
+  return req.appChatDanger;
+}
+// An answer a customer may see always carries the 911 line.
+const tooManyFrom = (req, error) => (/^\/api\/miniapp\//i.test(req.originalUrl)
+  ? { success: false, error: `${error}, or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}` }
+  : { error });
 const generalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  skip: isDangerInAppChat,
+  skip: dangerInAppChat,
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Too many requests, please try again later' }
+  message: (req) => tooManyFrom(req, 'Too many requests, please try again later')
 });
 
+// For the operator chat. The app chat has its own limit for each signed-in person, in miniapp-routes.js:
+// customers who share an internet address must not block each other, and staff see what was turned away.
 const chatLimiter = rateLimit({
   windowMs: 60 * 1000,
-  skip: isDangerInAppChat,
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
@@ -465,7 +478,7 @@ if (miniAppConfig.enabled) {
   app.use(['/api/miniapp/submit', '/api/miniapp/chat'], miniAppCors);
 }
 app.use('/api', generalApiLimiter);
-app.use(['/api/chat', '/api/miniapp/chat'], chatLimiter);
+app.use('/api/chat', chatLimiter);
 const teamsRouteHandler = teamsAdapter ? teamsAdapter.createRouteHandler() : null;
 
 app.use('/api', createApiAuthMiddleware({
@@ -537,6 +550,7 @@ if (miniAppConfig.enabled) {
     runtime: () => config.runtime,
     passToStaff,
     limits: customerLimits,
+    chatPerMinute: () => config.channels?.miniApp?.chatPerMinute,
     miniApp: () => config.channels?.miniApp || miniAppConfig
   });
   logger.info('Mini App routes enabled', {

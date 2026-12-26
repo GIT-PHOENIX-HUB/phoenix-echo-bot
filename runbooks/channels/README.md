@@ -41,10 +41,23 @@ Set in `customerLimits` in the active config, or by env. Shared by Telegram, Wha
 | `perPersonPerHour` | `PHOENIX_CUSTOMER_MESSAGES_PER_HOUR` | 20 |
 | `perPersonPerDay` | `PHOENIX_CUSTOMER_MESSAGES_PER_DAY` | 50 |
 | `everyonePerDay` | `PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY` | 300 |
+| `busyDayPerPerson` | `PHOENIX_CUSTOMER_MESSAGES_BUSY_DAY` | 10 |
+| `firstMessagesKept` | `PHOENIX_CUSTOMER_FIRST_MESSAGES_KEPT` | 3 |
 | `maxMessageLength` (characters) | `PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH` | 2000 (the app chat keeps its own 1000) |
 | `exemptIds` | `PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS` | none |
 
 - An hour or a day starts at the first message and ends 60 minutes or 24 hours later.
+- **The ceiling is shared fairly.** Once 70% of it is used, each person may have `busyDayPerPerson` answers that day,
+  so a few busy accounts cannot use it all up. Past the ceiling a person's first `firstMessagesKept` messages are
+  still answered, from a reserve of one fifth of the ceiling. So the most the AI is asked in a day is the ceiling plus a fifth.
+- The app chat also takes 30 questions a minute from one signed-in person (`channels.miniApp.chatPerMinute`, env
+  `PHOENIX_MINIAPP_CHAT_PER_MINUTE`). Past it the person gets the 911 line and the office number, and staff get the message.
+- **Two levels of danger** (`src/danger-rules.js`). *Certain*: the full 911 message, and an urgent alert headed
+  "POSSIBLE EMERGENCY: call now". *Possible*: the 911 line before the normal answer, and an ordinary staff copy headed
+  "PLEASE LOOK: this may be about danger". Neither is held back by any limit above.
+- One chat gets 30 full staff notes an hour. Past that every message is still saved in full on the bot, and staff get one
+  line of each in a note that gathers them, with the reference to look it up. Certain danger always goes in full.
+- A Telegram message edited to say danger is handled as a new message. Other edits are left alone.
 - Past a limit the person gets one message with the office number, then a short "In danger? Leave and call 911"
   line in English and Spanish every time. The AI is not asked. The app chat repeats the full message.
 - Staff get every message sent past a limit. The first goes at once, then one note a minute holds what everyone wrote.

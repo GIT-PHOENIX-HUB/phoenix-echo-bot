@@ -2,7 +2,8 @@
  * Phoenix Echo Gateway - how much customers may ask of the AI
  *
  * Each person has an hourly and a daily limit, and everyone together has a daily
- * ceiling. Counts are on disk before the AI is asked, so a restart does not reset them.
+ * ceiling. The ceiling is shared fairly: once most of it is used, each person's daily
+ * limit drops, and a person's first messages of the day are still answered from a reserve. Counts are on disk before the AI is asked, so a restart does not reset them.
  * Staff are never limited. Danger words are handled by the caller before this is asked.
  */
 
@@ -17,6 +18,8 @@ const logger = getDefaultLogger();
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const MAX_PEOPLE = 10_000;
+const BUSY = 0.7; // of the ceiling
+const RESERVE = 0.2; // of the ceiling, on top of it, for people who have not asked much today
 
 export const LIMIT_NOTICE = 'Sorry, I cannot answer more messages right now. '
   + `Please call us at ${OFFICE_PHONE} and our staff will help you. `
@@ -92,10 +95,17 @@ export class CustomerLimits {
     this.remember(key, one, now);
 
     if (!alreadyCounted) {
+      const ceiling = limits.everyonePerDay;
+      // A busy day: a few accounts may not use up what is left.
+      const perDay = this.everyone.count >= ceiling * BUSY
+        ? Math.min(limits.perPersonPerDay, limits.busyDayPerPerson || limits.perPersonPerDay)
+        : limits.perPersonPerDay;
+      // Past the ceiling, a person's first messages of the day are still answered, from the reserve.
+      const fromReserve = one.day.count < (limits.firstMessagesKept || 0) && this.everyone.count < ceiling + Math.ceil(ceiling * RESERVE);
       const opensAt = Math.max(
         one.hour.count >= limits.perPersonPerHour ? one.hour.start + HOUR_MS : 0,
-        one.day.count >= limits.perPersonPerDay ? one.day.start + DAY_MS : 0,
-        this.everyone.count >= limits.everyonePerDay ? this.everyone.start + DAY_MS : 0
+        one.day.count >= perDay ? one.day.start + DAY_MS : 0,
+        this.everyone.count >= ceiling && !fromReserve ? this.everyone.start + DAY_MS : 0
       );
       if (opensAt > 0) {
         if (quiet) return { allow: false, notice: null };

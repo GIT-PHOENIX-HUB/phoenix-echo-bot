@@ -56,7 +56,9 @@ const DEFAULT_CONFIG = {
       allowedOrigin: '',
       notifyChatId: '',
       // Telegram takes about 20 a minute into one group. The rest is kept free for danger.
-      staffAlertsPerMinute: 14
+      staffAlertsPerMinute: 14,
+      // Questions one signed-in person may send through the app in a minute.
+      chatPerMinute: 30
     }
   },
   // How much customers may ask of the AI. Operators and the staff chat are never limited.
@@ -64,6 +66,10 @@ const DEFAULT_CONFIG = {
     perPersonPerHour: 20,
     perPersonPerDay: 50,
     everyonePerDay: 300,
+    // On a busy day (70% of the ceiling used) one person may have this many, so a few busy accounts cannot use it all up.
+    busyDayPerPerson: 10,
+    // A person's first messages of the day are answered even past the ceiling, from a reserve of a fifth of it.
+    firstMessagesKept: 3,
     maxMessageLength: 2000,
     exemptIds: []
   },
@@ -135,6 +141,8 @@ const CUSTOMER_LIMIT_ENV = {
   perPersonPerHour: 'PHOENIX_CUSTOMER_MESSAGES_PER_HOUR',
   perPersonPerDay: 'PHOENIX_CUSTOMER_MESSAGES_PER_DAY',
   everyonePerDay: 'PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY',
+  busyDayPerPerson: 'PHOENIX_CUSTOMER_MESSAGES_BUSY_DAY',
+  firstMessagesKept: 'PHOENIX_CUSTOMER_FIRST_MESSAGES_KEPT',
   maxMessageLength: 'PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH'
 };
 
@@ -369,6 +377,10 @@ export async function loadConfig(options = {}) {
   config.channels.miniApp.notifyChatId = String(
     resolveEnvRef(config.channels.miniApp.notifyChatId || '')
   ).trim();
+  const chatPerMinute = Number(process.env.PHOENIX_MINIAPP_CHAT_PER_MINUTE ?? config.channels.miniApp.chatPerMinute);
+  config.channels.miniApp.chatPerMinute = Number.isSafeInteger(chatPerMinute) && chatPerMinute > 0
+    ? chatPerMinute
+    : DEFAULT_CONFIG.channels.miniApp.chatPerMinute;
   const staffAlertsPerMinute = Number(process.env.PHOENIX_STAFF_ALERTS_PER_MINUTE ?? config.channels.miniApp.staffAlertsPerMinute);
   config.channels.miniApp.staffAlertsPerMinute = Number.isSafeInteger(staffAlertsPerMinute) && staffAlertsPerMinute > 1
     ? staffAlertsPerMinute

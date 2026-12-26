@@ -14,6 +14,8 @@ import { access, mkdir } from 'fs/promises';
 import { join, resolve } from 'path';
 import { getDefaultLogger } from '../logger.js';
 import { evaluateWhatsAppInbound } from './whatsapp-policy.js';
+import { DANGER_LINE } from '../emergency.js';
+import { OFFICE_PHONE } from '../office.js';
 
 const logger = getDefaultLogger();
 
@@ -119,8 +121,17 @@ export class WhatsAppChannel {
           return;
         }
 
-        const contact = await message.getContact();
-        const chat = await message.getChat();
+        // WhatsApp Web sometimes cannot look a contact or chat up. The message still carries
+        // who sent it, so a failed lookup never costs the customer an answer.
+        const sender = String(message.author || message.from || '');
+        const contact = await message.getContact().catch((error) => {
+          logger.warn('WhatsApp contact lookup failed, using the sender on the message', { error: error?.message });
+          return { number: sender.replace(/@.*$/, ''), pushname: message.notifyName || message._data?.notifyName || '' };
+        });
+        const chat = await message.getChat().catch((error) => {
+          logger.warn('WhatsApp chat lookup failed, using the chat on the message', { error: error?.message });
+          return { id: { _serialized: String(message.from || '') }, isGroup: String(message.from || '').endsWith('@g.us'), name: null };
+        });
         const chatId = chat.id._serialized;
 
         logger.info('WhatsApp message received', {
@@ -177,6 +188,12 @@ export class WhatsAppChannel {
           error: error.message,
           stack: error.stack
         });
+        // Never silence. The handler answers its own failures, so this is for anything before it.
+        if (!error?.answered) {
+          await Promise.resolve()
+            .then(() => message.reply(`${DANGER_LINE}\n\nSorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`))
+            .catch(() => {});
+        }
       }
     });
 

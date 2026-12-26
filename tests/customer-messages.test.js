@@ -69,12 +69,12 @@ test('an operator caption still reaches the assistant, and a captionless picture
   assert.match(bare.replies[0], /could not read/);
 });
 
-test('one chat cannot flood staff, and is told to call instead', async () => {
+test('one chat cannot flood staff: past the hourly number each message is saved and staff get a line of it', async () => {
   const { sent, passToStaff } = desk({ limit: 2 });
   const results = [];
   for (const messageId of ['1', '2', '3']) results.push((await passToStaff({ channel: 'Telegram', chatId: '5', messageId, what: 'photo' })).ok);
-  assert.deepEqual(results, [true, true, false]);
-  assert.equal(sent.length, 2);
+  assert.deepEqual(results, [true, true, true]);
+  assert.deepEqual(sent.map(({ summaryOnly }) => Boolean(summaryOnly)), [false, false, true]);
   assert.equal((await passToStaff({ channel: 'Telegram', chatId: '6', messageId: '1', what: 'photo' })).ok, true);
 });
 

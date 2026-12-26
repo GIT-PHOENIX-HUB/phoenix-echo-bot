@@ -6,8 +6,8 @@
  * operator, because operators get tools that can run commands on the host.
  */
 
-import { DANGER_WORDS, PAST_LIMIT } from './alert-rules.js';
-import { DANGER_LINE, looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
+import { DANGER_WORDS, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
+import { DANGER_LINE, dangerLevelOfAll, warningFor } from './emergency.js';
 import { OFFICE_PHONE } from './office.js';
 import { normalizeWhatsAppGroupIds as normalizeIdList } from './channels/whatsapp-policy.js';
 
@@ -24,25 +24,32 @@ export function isOperatorChat(chatId, operatorChatIds) {
   return audienceFor(chatId, operatorChatIds) === 'operator';
 }
 
+const STAFF_NOTE = { certain: DANGER_WORDS, possible: POSSIBLE_DANGER };
+
 /**
  * Danger first: the warning goes out before the assistant is asked anything, so it
- * arrives even when the assistant is slow or down. Staff are alerted alongside.
+ * arrives even when the assistant is slow or down. Staff are alerted alongside: at once
+ * for certain danger, and with a note marked "please look" for possible danger.
+ * Resolves 'certain', 'possible' or 'none'.
  */
-async function warnIfUrgent(audience, text, reply, alertStaff) {
-  if (audience !== 'customer' || !looksLikeEmergency(text)) return false;
-  void alertStaff?.();
-  await reply?.(SAFETY_FIRST);
-  return true;
+async function warnOfDanger(audience, text, reply, alertStaff) {
+  if (audience !== 'customer') return 'none';
+  const level = dangerLevelOfAll(text);
+  if (level === 'none') return level;
+  void alertStaff?.(STAFF_NOTE[level]);
+  await reply?.(warningFor(level));
+  return level;
 }
 
 /**
  * Past a limit the AI is not asked, so a person has to see the message instead: words
  * no list knows may still be about danger. After a danger warning staff have it already.
  */
-async function customerMayAsk(limits, audience, urgent, message, alertStaff) {
+async function customerMayAsk(limits, audience, danger, message, alertStaff) {
   if (audience !== 'customer' || !limits) return { allow: true };
-  const answer = await limits.check({ ...message, quiet: urgent });
-  if (!answer.allow && !urgent) void alertStaff?.();
+  // After the full 911 message nothing more is said. After the short line the notice still gives the office number.
+  const answer = await limits.check({ ...message, quiet: danger === 'certain' });
+  if (!answer.allow && danger === 'none') void alertStaff?.();
   return answer;
 }
 
@@ -67,8 +74,8 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
       channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what,
       name: message.fromName, username: message.username, text: message.text
     });
-    const urgent = await warnIfUrgent(audience, message.text, message.reply, () => alertStaff(DANGER_WORDS));
-    const { allow, notice } = await customerMayAsk(limits, audience, urgent, {
+    const danger = await warnOfDanger(audience, message.text, message.reply, alertStaff);
+    const { allow, notice } = await customerMayAsk(limits, audience, danger, {
       channel: 'telegram', person: message.userId || message.chatId, ids: [message.chatId, message.userId],
       text: message.text, alreadyCounted: message.alreadyCounted
     }, () => alertStaff(PAST_LIMIT));
@@ -89,7 +96,7 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
   return async (message) => {
     const audience = audienceFor(message.chatId, operatorsIn(config));
     const forStaff = {
-      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || DANGER_WORDS,
+      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || PAST_LIMIT,
       name: message.fromName, phone: message.from, text: message.body, location: message.location
     };
     // An operator's caption still goes to the assistant.
@@ -100,8 +107,8 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
       if (answer && message.reply) await message.reply(answer);
       return answer;
     }
-    const urgent = await warnIfUrgent(audience, message.body, message.reply, () => passToStaff?.(forStaff));
-    const { allow, notice } = await customerMayAsk(limits, audience, urgent, {
+    const danger = await warnOfDanger(audience, message.body, message.reply, (what) => passToStaff?.({ ...forStaff, what }));
+    const { allow, notice } = await customerMayAsk(limits, audience, danger, {
       channel: 'whatsapp', person: message.from || message.chatId,
       ids: [message.chatId, message.from, `${message.from}@c.us`], text: message.body
     }, () => passToStaff?.({ ...forStaff, what: PAST_LIMIT }));
@@ -123,6 +130,7 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
     } catch (error) {
       if (message.reply) {
         await message.reply(`Sorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`);
+        error.answered = true;
       }
       throw error;
     }

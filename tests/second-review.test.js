@@ -182,7 +182,8 @@ test('staff notes: gathered messages name each person, and one who keeps writing
   const ledger = new IntakeLedger({ alerts: { problem: () => null, deliver: async ({ record }) => { taken.push(record.request); } } });
   const pass = createStaffDesk({ ledger, limit: 3 });
   for (let i = 0; i < 5; i += 1) await pass({ channel: 'Telegram', chatId: '5', messageId: String(i), what: PAST_LIMIT, text: `words ${i}` });
-  assert.deepEqual(taken.map(({ lastCopied }) => Boolean(lastCopied)), [false, false, true]);
+  assert.deepEqual(taken.map(({ lastCopied }) => Boolean(lastCopied)), [false, false, true, false, false]);
+  assert.deepEqual(taken.map(({ summaryOnly }) => Boolean(summaryOnly)), [false, false, false, true, true], 'past the limit: saved, and a line each');
   await pass({ channel: 'Telegram', chatId: '5', messageId: '9', what: PAST_LIMIT, text: 'hay humo' });
   assert.equal(taken.at(-1).text, 'hay humo', 'danger always goes');
   assert.match(formatStaffNotes([{ request: taken[2] }]), /keeps writing/);

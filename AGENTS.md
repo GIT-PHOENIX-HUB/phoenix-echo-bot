@@ -17,9 +17,17 @@ It talks to real customers, and its operator assistant can run commands on the h
 - A customer route needs a real, fresh Telegram signature (`src/http-auth.js`).
 - Never tell a customer something was received unless the runtime gave a live answer with a receipt
   (`isLiveAcceptance`). "Saved" needs both a saved record and a delivered staff alert. Otherwise: please call.
-- Danger words always get the 911 message first, in English and Spanish. The rules are in `src/danger-rules.js`, the same file as
+- Danger words always get a 911 message first, in English and Spanish. The rules are in `src/danger-rules.js`, the same file as
   `miniapp/danger-rules.js` in phoenix-electric-miniapp. Change both together, with the hash in both repos (`tests/danger-rules.test.js`).
+- The rules have two levels. `certain`: the full 911 message and an urgent staff alert. `possible`: the 911 line first and an ordinary
+  staff copy marked "please look". Four design rules are at the top of the rules file. The one that matters most: a way of talking
+  ("last year", "to prevent", "never") may lower a danger sign that has a thing or person beside it to `possible`, and never to nothing.
+  Only a named thing (a product, street or surname containing the word) may erase a sign, and only its own word.
+- Do not tune the rules on `round3_locked` in `tests/fixtures/danger-messages.json`. To measure a change honestly, have writers who
+  have not seen the rules write a new set, lock it away, freeze the rules, and look once.
 - Past a message limit nobody gets silence: a short 911 line every time, and staff get the message (`src/alert-rules.js` says how alerts are gathered).
+  This holds for the per-minute limits too. A message past the hourly number of staff notes is always saved, and staff get a line of it.
+- Nothing slow runs before sign-in. The danger check there reads only the first part of the message (`dangerInAppChat` in `src/index.js`).
 - Every customer path to the AI goes through `CustomerLimits` (`src/customer-limits.js`). Danger words are answered and sent to
   staff before it is asked, and no limit may hold them back. Danger alerts go ahead of all others. Staff are never limited.
 - Only a tool call continues the agent loop. Every other finish ends it (`src/finish-text.js`).

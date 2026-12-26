@@ -6,9 +6,9 @@
 
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
-import { DANGER_WORDS, PAST_LIMIT } from './alert-rules.js';
+import { DANGER_WORDS, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
 import { LIMIT_NOTICE } from './customer-limits.js';
-import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
+import { DANGER_LINE, dangerLevelOfAll, IF_NOW, SAFETY_FIRST, warningFor } from './emergency.js';
 import { DuplicateMismatchError, IntakeLedger } from './intake-ledger.js';
 import { completeRequest } from './miniapp-notify.js';
 import { OFFICE_PHONE } from './office.js';
@@ -350,6 +350,25 @@ export function createMiniAppCors(currentMiniApp) {
 
 const SUBMISSION_ID = /^[\w-]{8,64}$/;
 const MAX_QUESTION_LENGTH = 1000;
+const MINUTE_MS = 60 * 1000;
+export const TOO_FAST_NOTICE = `That was a lot of questions at once. Please wait a minute, or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`;
+
+/**
+ * How many questions one signed-in person may send in a minute. Counted for each person, not
+ * each internet address, so people behind one address do not block each other.
+ */
+function createMinuteLimit(most, now = Date.now) {
+  const recent = new Map();
+  return (person) => {
+    const times = (recent.get(person) || []).filter((at) => now() - at < MINUTE_MS);
+    const over = times.length >= most();
+    if (!over) times.push(now());
+    recent.delete(person);
+    recent.set(person, times);
+    if (recent.size > 5000) recent.delete(recent.keys().next().value);
+    return over;
+  };
+}
 
 export function registerMiniAppRoutes(app, deps = {}) {
   const {
@@ -370,6 +389,7 @@ export function registerMiniAppRoutes(app, deps = {}) {
     requestId: req.requestId
   }));
   const currentRuntime = () => (typeof runtime === 'function' ? runtime() : runtime);
+  const tooFast = createMinuteLimit(() => (typeof deps.chatPerMinute === 'function' ? deps.chatPerMinute() : deps.chatPerMinute) || 30, deps.now);
 
   const cors = createMiniAppCors(typeof miniApp === 'function' ? miniApp : () => miniApp);
   app.options('/api/miniapp/submit', cors);
@@ -445,28 +465,38 @@ export function registerMiniAppRoutes(app, deps = {}) {
     if (!handleMessage) return refuse(req, res, 503, 'Chat service unavailable');
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!message) return refuse(req, res, 400, 'Message required');
-    const urgent = looksLikeEmergency(message);
+    // After sign-in, so a long message is read in full: danger may be anywhere in it.
+    const danger = dangerLevelOfAll(message);
     const tooLong = message.length > MAX_QUESTION_LENGTH;
-    if (tooLong && !urgent) {
+    if (tooLong && danger === 'none') {
       return refuse(req, res, 400, `Message is too long (${MAX_QUESTION_LENGTH} characters at most)`);
     }
     // The Telegram user is part of the name, so guessing a session ID never
     // opens someone else's conversation.
     const conversation = String(req.body.sessionId || 'default').slice(0, 64);
-    const session = `miniapp-${req.telegramUser?.id || 'gateway'}-${conversation}`;
+    const person = String(req.telegramUser?.id || 'gateway');
+    const session = `miniapp-${person}-${conversation}`;
     const alertStaff = (what) => void passToStaff?.({
-      channel: 'Mini app chat', chatId: req.telegramUser?.id || 'gateway', messageId: requestId, what, text: message,
+      channel: 'Mini app chat', chatId: person, messageId: requestId, what, text: message,
       name: req.telegramUser?.name, username: req.telegramUser?.username
     });
-    if (urgent) alertStaff(DANGER_WORDS);
-    const answer = (response) => res.json(envelope({ data: { response }, requestId }));
-    if (tooLong) return answer(SAFETY_FIRST);
+    if (danger === 'certain') alertStaff(DANGER_WORDS);
+    if (danger === 'possible') alertStaff(POSSIBLE_DANGER);
+    const warning = warningFor(danger);
+    const answer = (response) => res.json(envelope({ data: { response, danger }, requestId }));
+    if (tooLong) return answer(`${warning}\n\nThat message was too long for me to answer. Please call us at ${OFFICE_PHONE}.`);
+    // Too many in one minute. Never silence: the 911 line, and staff get what was turned away.
+    if (tooFast(person)) {
+      if (danger !== 'none') return answer(danger === 'certain' ? SAFETY_FIRST : `${IF_NOW}\n\n${TOO_FAST_NOTICE}`);
+      alertStaff(PAST_LIMIT);
+      res.setHeader('Retry-After', '60');
+      return refuse(req, res, 429, TOO_FAST_NOTICE);
+    }
     if (limits) {
       // The same person as in Telegram, so the two share one limit.
-      const person = String(req.telegramUser?.id || 'gateway');
       const { allow } = await limits.check({ channel: 'telegram', person, text: message, quiet: true });
-      if (!allow && !urgent) alertStaff(PAST_LIMIT);
-      if (!allow) return answer(urgent ? SAFETY_FIRST : LIMIT_NOTICE);
+      if (!allow && danger === 'none') alertStaff(PAST_LIMIT);
+      if (!allow) return answer(danger === 'certain' ? SAFETY_FIRST : `${warning ? `${warning}\n\n` : ''}${LIMIT_NOTICE}`);
     }
     try {
       const response = await handleMessage(session, message, {
@@ -475,10 +505,11 @@ export function registerMiniAppRoutes(app, deps = {}) {
         audience: 'customer'
       });
       if (!response) throw new Error('Assistant returned no answer');
-      return answer(urgent ? `${SAFETY_FIRST}\n\n${response}` : response);
+      return answer(warning ? `${warning}\n\n${response}` : response);
     } catch (error) {
       logger.error('MiniApp chat error', { error: error.message, requestId });
-      if (urgent) return answer(SAFETY_FIRST);
+      if (danger === 'certain') return answer(SAFETY_FIRST);
+      if (danger === 'possible') return answer(`${IF_NOW}\n\nSorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`);
       return refuse(req, res, 502, 'Chat is unavailable right now');
     }
   });
