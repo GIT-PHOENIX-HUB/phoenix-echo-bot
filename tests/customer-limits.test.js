@@ -294,6 +294,7 @@ test('limits come from config, and a bad value falls back to the safe default in
     }
     assert.deepEqual(await read(null), defaults);
     assert.equal((await read({ everyonePerDay: 12 })).everyonePerDay, 12);
+    assert.equal((await read({ everyonePerDay: 12 }, { PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY: '' })).everyonePerDay, 300, 'set but blank gives the default');
     assert.deepEqual(await read({ everyonePerDay: 12 }, {
       PHOENIX_CUSTOMER_MESSAGES_PER_HOUR: '1', PHOENIX_CUSTOMER_MESSAGES_PER_DAY: '2',
       PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY: '3', PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH: '4', PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS: '5, 6'

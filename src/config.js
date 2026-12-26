@@ -142,7 +142,7 @@ const CUSTOMER_LIMIT_ENV = {
 function normalizeCustomerLimits(value) {
   const limits = {};
   for (const [key, envKey] of Object.entries(CUSTOMER_LIMIT_ENV)) {
-    const asked = Number(process.env[envKey] || value?.[key]);
+    const asked = Number(process.env[envKey] ?? value?.[key]);
     limits[key] = Number.isSafeInteger(asked) && asked > 0 ? asked : DEFAULT_CONFIG.customerLimits[key];
   }
   limits.exemptIds = normalizeWhatsAppGroupIds(process.env.PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS ?? value?.exemptIds);
@@ -369,7 +369,7 @@ export async function loadConfig(options = {}) {
   config.channels.miniApp.notifyChatId = String(
     resolveEnvRef(config.channels.miniApp.notifyChatId || '')
   ).trim();
-  const staffAlertsPerMinute = Number(process.env.PHOENIX_STAFF_ALERTS_PER_MINUTE || config.channels.miniApp.staffAlertsPerMinute);
+  const staffAlertsPerMinute = Number(process.env.PHOENIX_STAFF_ALERTS_PER_MINUTE ?? config.channels.miniApp.staffAlertsPerMinute);
   config.channels.miniApp.staffAlertsPerMinute = Number.isSafeInteger(staffAlertsPerMinute) && staffAlertsPerMinute > 1
     ? staffAlertsPerMinute
     : DEFAULT_CONFIG.channels.miniApp.staffAlertsPerMinute;

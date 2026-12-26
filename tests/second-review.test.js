@@ -322,6 +322,23 @@ describe('through the running gateway', () => {
     inBothLanguages(repliesTo(chat)[0]);
   });
 
+  test('the same request sent twice without an ID is one job; a different one, or another person, is a new job', async () => {
+    const submit = async (notes, id) => (await (await fetch(`${gateway.url}/api/miniapp/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': signInitData({ user: { id, first_name: 'Sample' } }) },
+      body: JSON.stringify({ type: 'service_request', category: 'lighting', name: 'Sample', phone: '7204417499', notes })
+    })).json()).data;
+    runtime.state.requests.length = 0;
+    const first = await submit('two new lamps', 5001);
+    const again = await submit('two new lamps', 5001);
+    assert.equal(again.duplicate, true);
+    assert.deepEqual(again.receipt, first.receipt);
+    assert.equal(runtime.state.requests.length, 1);
+    await submit('three new lamps', 5001);
+    await submit('two new lamps', 5002);
+    assert.equal(runtime.state.requests.length, 3);
+  });
+
   test('a removed operator loses the staff tools without a restart, however the file is saved', async () => {
     const toolsFor = async (chat) => {
       model.state.requests.length = 0;

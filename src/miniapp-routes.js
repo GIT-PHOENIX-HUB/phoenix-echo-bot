@@ -6,7 +6,6 @@
 
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
-import { randomUUID } from 'crypto';
 import { DANGER_WORDS, PAST_LIMIT } from './alert-rules.js';
 import { LIMIT_NOTICE } from './customer-limits.js';
 import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
@@ -401,7 +400,9 @@ export function registerMiniAppRoutes(app, deps = {}) {
 
     // From here the request is finished even if the customer leaves: it is saved and
     // staff are told, and a retry with the same ID gets the answer.
-    const key = ledger.key(req.telegramUser?.id || 'gateway', submissionId || randomUUID());
+    // Without an ID, the same person sending the same details again within a day is a retry.
+    const request = completeRequest(data);
+    const key = ledger.key(req.telegramUser?.id || 'gateway', submissionId || `same details ${JSON.stringify([normalized, request])}`);
     const initData = req.get('X-Telegram-Init-Data') || '';
     const offer = async () => {
       try {
@@ -420,7 +421,6 @@ export function registerMiniAppRoutes(app, deps = {}) {
 
     let outcome;
     try {
-      const request = completeRequest(data);
       outcome = await ledger.take({ key, content: [normalized, request], request, source: 'mini app' }, offer);
     } catch (error) {
       if (req.aborted || res.destroyed) return undefined;
