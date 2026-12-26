@@ -20,7 +20,7 @@ import { existsSync } from 'fs';
 import { readdir, stat } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { SessionManager } from './session.js';
+import { SessionManager, withoutPhone } from './session.js';
 import { AgentRunner } from './agent.js';
 import { loadSystemPrompt } from './prompt.js';
 import { tools, executeToolCall, configureToolRuntime } from './tools.js';
@@ -32,12 +32,15 @@ import { TeamsAdapter } from './adapters/teams-adapter.js';
 import { TelegramAdapter } from './adapters/telegram-adapter.js';
 import { createWhatsAppChannel } from './channels/whatsapp.js';
 import { CronScheduler, createOvernightIntelJobs } from './cron.js';
-import { persistTelegramMiniAppFallback } from './miniapp-fallback.js';
+import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
-import { formatIntakeNotification } from './miniapp-notify.js';
+import { IntakeStore } from './intake-store.js';
+import { StaffAlerts } from './staff-alerts.js';
+import { createMediaHandler, createStaffDesk } from './customer-messages.js';
+import { formatStaffNote } from './miniapp-notify.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
 import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
-import { createTelegramMessageHandler, createWhatsAppMessageHandler } from './channel-handlers.js';
+import { createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
 import { CUSTOMER_PROMPT, recentCustomerHistory } from './customer-prompt.js';
 import { envelope } from './contracts/rest-contracts.js';
 import { loadRunbookOverview } from './runbooks.js';
@@ -198,8 +201,6 @@ try {
 
 // Initialize components
 const sessionManager = new SessionManager(WORKSPACE);
-// One record for both ways a mini app request can arrive.
-const intakeLedger = new IntakeLedger({ persistence: sessionManager });
 const app = express();
 app.set('trust proxy', 'loopback');
 const server = createServer(app);
@@ -215,19 +216,56 @@ configureToolRuntime({
 const messageRouter = new MessageRouter();
 const miniAppConfig = config.channels?.miniApp || { enabled: false, allowedOrigin: '' };
 
-/**
- * Tell staff about an accepted Mini App request. Off until an operator sets
- * channels.miniApp.notifyChatId. The customer's request is already safe by the
- * time this runs, so a failure is logged and never shown to the customer.
- */
-async function notifyStaff(data, receipt) {
-  const chatId = config.channels?.miniApp?.notifyChatId;
-  if (!chatId) return;
-  try {
-    await messageRouter.sendMessage('telegram', chatId, formatIntakeNotification(data, receipt));
-  } catch (error) {
-    logger.error('MiniApp staff note could not be sent', { error: error.message });
+const staffChatId = () => String(config.channels?.miniApp?.notifyChatId || '');
+
+function staffAlertProblem() {
+  if (!staffChatId()) return 'PHOENIX_MINIAPP_NOTIFY_CHAT_ID is not set';
+  if (!/^(-?\d{1,20}|@\w{4,})$/.test(staffChatId())) return 'PHOENIX_MINIAPP_NOTIFY_CHAT_ID is not a Telegram chat ID';
+  if (!messageRouter.adapters.get('telegram')?.isReady()) return 'Telegram is switched off or did not start';
+  return null;
+}
+
+const staffAlerts = new StaffAlerts({
+  problem: staffAlertProblem,
+  send: async ({ record }) => {
+    await messageRouter.sendMessage('telegram', staffChatId(), formatStaffNote(record));
+    const { channel, chatId, messageId, fileId } = record.request;
+    if (channel !== 'Telegram' || !fileId) return;
+    try {
+      await messageRouter.adapters.get('telegram').forwardMessage(staffChatId(), chatId, messageId);
+    } catch (error) {
+      // The note already says what was sent and by whom.
+      logger.error('Customer file could not be copied to the staff chat', { reference: record.reference, error: error.message });
+    }
   }
+});
+// One record for every way a customer request can arrive.
+const intakeLedger = new IntakeLedger({ store: new IntakeStore(WORKSPACE), alerts: staffAlerts });
+const passToStaff = createStaffDesk({ ledger: intakeLedger, staffChatId });
+const mediaHandlerFor = (channelConfig) => createMediaHandler({
+  passToStaff,
+  staffChatId,
+  isOperator: (chatId) => isOperatorChat(chatId, channelConfig.operatorChatIds)
+});
+
+/** Say loudly at startup when customers can write in but no person would hear of it. */
+async function checkStaffAlerts() {
+  const customersCanWrite = miniAppConfig.enabled || telegramConfig.enabled || whatsappConfig.enabled;
+  if (!customersCanWrite) return;
+  let problem = staffAlertProblem();
+  if (!problem) {
+    try {
+      await messageRouter.adapters.get('telegram').checkChat(staffChatId());
+    } catch (error) {
+      problem = `the bot cannot open the staff chat (${error.message})`;
+    }
+  }
+  if (!problem) {
+    logger.info('Staff alerts are on');
+    return;
+  }
+  logger.critical('STAFF ALERTS ARE NOT WORKING. Customer requests will be saved but no person is told, '
+    + 'and customers are asked to call instead', { problem });
 }
 
 // Initialize WhatsApp adapter if configured.
@@ -236,7 +274,10 @@ if (whatsappConfig.enabled) {
   try {
     const whatsappChannel = createWhatsAppChannel(
       whatsappConfig,
-      createWhatsAppMessageHandler(handleMessage, whatsappConfig)
+      createWhatsAppMessageHandler(handleMessage, whatsappConfig, {
+        passToStaff,
+        mediaHandler: mediaHandlerFor(whatsappConfig)
+      })
     );
     messageRouter.registerAdapter('whatsapp', whatsappChannel);
     logger.info('WhatsApp channel initialized and registered');
@@ -281,13 +322,10 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       ),
       whisperApiKey: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey,
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
-    }, createTelegramMessageHandler(handleMessage, telegramConfig), {
+    }, createTelegramMessageHandler(handleMessage, telegramConfig, { passToStaff }), {
+      mediaHandler: mediaHandlerFor(telegramConfig),
       webAppDataHandler: miniAppConfig.enabled
-        ? async (message) => {
-            const saved = await persistTelegramMiniAppFallback(sessionManager, message, intakeLedger);
-            if (!saved.fields && !saved.duplicate) await notifyStaff(JSON.parse(message.data), {});
-            return saved;
-          }
+        ? (message) => takeTelegramMiniAppFallback(intakeLedger, message)
         : null
     });
     messageRouter.registerAdapter('telegram', telegramAdapter);
@@ -296,6 +334,9 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
     logger.error('Failed to initialize Telegram adapter', { error: error.message });
   }
 }
+
+void checkStaffAlerts();
+void intakeLedger.load();
 
 // Initialize cron scheduler standalone
 const cronScheduler = new CronScheduler({
@@ -404,6 +445,12 @@ app.use('/api', createApiAuthMiddleware({
   })
 }));
 
+// /health needs no sign-in, so it carries counts only.
+function publicStaffAlertStatus() {
+  const { configured, undelivered } = staffAlerts.status();
+  return { configured, undelivered };
+}
+
 // Health check
 app.get('/health', async (req, res) => {
   try {
@@ -419,6 +466,7 @@ app.get('/health', async (req, res) => {
       authMode: authConfig.authMode,
       authSource: authConfig.authSource,
       gatewayAuthRequired: isGatewayTokenRequired(),
+      staffAlerts: publicStaffAlertStatus(),
       requestId: req.requestId
     });
   } catch (error) {
@@ -450,7 +498,7 @@ if (miniAppConfig.enabled) {
     persistence: sessionManager,
     ledger: intakeLedger,
     runtime: () => config.runtime,
-    notify: notifyStaff,
+    passToStaff,
     miniApp: () => config.channels?.miniApp || miniAppConfig
   });
   logger.info('Mini App routes enabled', {
@@ -476,7 +524,7 @@ app.get('/api/channels/status', (req, res) => {
   try {
     const routerStatus = { channels: messageRouter.getStatus() };
     const jobs = cronScheduler.listJobs();
-    res.json({ ...routerStatus, cronJobs: jobs, requestId: req.requestId });
+    res.json({ ...routerStatus, staffAlerts: staffAlerts.status(), cronJobs: jobs, requestId: req.requestId });
   } catch (error) {
     logger.error('Failed to load channel status', { error: error.message });
     res.status(500).json({ error: error.message, requestId: req.requestId });
@@ -611,7 +659,7 @@ async function getDashboardOverview(limit = 10) {
   ]);
 
   const routerStatus = { channels: messageRouter.getStatus() };
-  const channels = { ...routerStatus, cronJobs: cronScheduler.listJobs() };
+  const channels = { ...routerStatus, staffAlerts: staffAlerts.status(), cronJobs: cronScheduler.listJobs() };
   const uptimeSec = process.uptime();
   const model = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929';
 
@@ -1308,7 +1356,7 @@ async function handleMessage(sessionId, userMessage, context = {}) {
   const isCustomer = context.audience === 'customer';
   logEvent('info', 'message_received', {
     requestId,
-    sessionId: safeSessionId,
+    sessionId: withoutPhone(safeSessionId),
     channel: context.channel || 'unknown',
     preview: isCustomer ? '(customer message)' : userMessage.substring(0, 100)
   });
@@ -1334,7 +1382,7 @@ async function handleMessage(sessionId, userMessage, context = {}) {
       model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929',
       maxRequestRetries: Number(process.env.PHOENIX_MODEL_RETRIES || 3),
       retryBaseDelayMs: Number(process.env.PHOENIX_MODEL_RETRY_BASE_MS || 500),
-      logger: (level, event, meta) => logEvent(level, event, { requestId, sessionId: safeSessionId, ...meta })
+      logger: (level, event, meta) => logEvent(level, event, { requestId, sessionId: withoutPhone(safeSessionId), ...meta })
     });
 
     const result = await agent.run(isCustomer ? recentCustomerHistory(history) : history, { requestId });
@@ -1360,7 +1408,7 @@ async function handleMessage(sessionId, userMessage, context = {}) {
 
     logEvent('info', 'message_completed', {
       requestId,
-      sessionId: safeSessionId,
+      sessionId: withoutPhone(safeSessionId),
       preview: isCustomer ? '(customer reply)' : response.substring(0, 100)
     });
     return response;
@@ -1368,7 +1416,7 @@ async function handleMessage(sessionId, userMessage, context = {}) {
     const friendly = buildFriendlyErrorMessage(error);
     if (isCustomer) {
       // The operator wording names internals. Let the channel say it failed.
-      logEvent('error', 'message_failed', { requestId, sessionId: safeSessionId, message: friendly });
+      logEvent('error', 'message_failed', { requestId, sessionId: withoutPhone(safeSessionId), message: friendly });
       throw new Error('Customer assistant is unavailable', { cause: error });
     }
     const assistantErrorEntry = {
@@ -1380,7 +1428,7 @@ async function handleMessage(sessionId, userMessage, context = {}) {
 
     await sessionManager.append(safeSessionId, assistantErrorEntry);
     await sessionManager.snapshot(safeSessionId);
-    logEvent('error', 'message_failed', { requestId, sessionId: safeSessionId, message: friendly });
+    logEvent('error', 'message_failed', { requestId, sessionId: withoutPhone(safeSessionId), message: friendly });
     return friendly;
   }
 }
@@ -1400,6 +1448,7 @@ server.listen(PORT, BIND, async () => {
 ║  Sessions:  ${sessions.length}                                           ║
 ║  Auth:      ${authConfig.authMode} (${authConfig.authSource.substring(0, 28)}...) ║
 ║  Gate auth: ${isGatewayTokenRequired() ? 'required' : 'disabled'}                                      ║
+║  Staff alerts: ${staffAlertProblem() ? 'OFF - NO PERSON IS TOLD ABOUT CUSTOMER REQUESTS' : 'on'}
 ║  Model:     ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929'}
 ╠═══════════════════════════════════════════════════════════╣
 ║  Endpoints:                                               ║

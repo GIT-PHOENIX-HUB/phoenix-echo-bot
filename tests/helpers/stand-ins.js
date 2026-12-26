@@ -63,9 +63,16 @@ function closer(server) {
 
 /**
  * Stand-in for the Phoenix runtime intake. The real runtime lives in another
- * repository; this copies the request shapes documented in src/miniapp-routes.js.
- * `mode` can be 'ok', 'down' (500), 'reject' (422) or 'hang'.
+ * repository; this copies its request shapes and its placeholder answers.
+ * `mode`: 'scaffold' is what the runtime does today. 'ok' is a runtime that stores
+ * requests, which does not exist yet. Also 'down' (500), 'reject' (422),
+ * 'unauthorized' (401), 'slow' (accepts after the bot gave up) and 'hang'.
  */
+const PLACEHOLDER_ANSWERS = {
+  '/v1/intake/service-request': { queued: true, eta: '4 business hours' },
+  '/v1/intake/generator-lead': { lead: true, sizing: {} },
+  '/v1/intake/maintenance': { booked: true, catalog: [] }
+};
 export async function startStandInRuntime() {
   const state = { mode: 'ok', requests: [] };
   const required = {
@@ -83,12 +90,17 @@ export async function startStandInRuntime() {
     };
     if (state.mode === 'hang') return;
     if (state.mode === 'down') return reply(500, { error: 'stand-in runtime is down' });
+    if (state.mode === 'unauthorized') return reply(401, { detail: 'bad Telegram initData' });
+    if (state.mode === 'slow') await new Promise((done) => setTimeout(done, 900));
     if (state.mode === 'reject') return reply(422, { error: 'private runtime detail' });
     const fields = required[req.url];
     if (!fields) return reply(404, { error: 'no such intake' });
     if (!req.headers['x-telegram-init-data']) return reply(401, { error: 'no init data' });
     const missing = fields.filter((key) => body?.[key] === undefined || body[key] === '');
     if (missing.length > 0) return reply(422, { error: `missing ${missing.join(', ')}` });
+    if (state.mode === 'scaffold') {
+      return reply(200, { ...PLACEHOLDER_ANSWERS[req.url], _readiness: 'scaffold', _scaffold: true });
+    }
     return reply(200, {
       receipt_id: `R-${state.requests.length}`,
       status: 'accepted',
@@ -125,24 +137,32 @@ export async function startStandInModel() {
   return { state, url: `http://127.0.0.1:${port}`, close: closer(server) };
 }
 
-/** Stand-in for Telegram. `deliver` queues a message from a made-up chat. */
+/** Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat. */
 export async function startStandInTelegram() {
-  const state = { sent: [], updates: [], nextUpdate: 1 };
+  const state = { sent: [], forwarded: [], failFor: [], updates: [], nextUpdate: 1 };
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const form = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
     const method = req.url.split('?')[0].split('/').at(-1);
     let result = true;
+    if (state.failFor.includes(form.chat_id)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }));
+    }
     if (method === 'getUpdates') {
       result = state.updates.splice(0);
       if (result.length === 0) await new Promise((done) => setTimeout(done, 50));
+    } else if (method === 'getFile') {
+      result = { file_path: 'voice/file.oga', file_size: 50 * 1024 * 1024 }; // too big, so nothing is downloaded
+    } else if (method === 'forwardMessage') {
+      state.forwarded.push(form);
     } else if (method === 'sendMessage') {
       state.sent.push(form);
       result = { message_id: state.sent.length, date: 0, chat: { id: Number(form.chat_id) }, text: form.text };
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, result }));
+    return res.end(JSON.stringify({ ok: true, result }));
   });
   const port = await listen(server);
   return {

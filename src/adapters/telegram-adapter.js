@@ -7,6 +7,8 @@
 
 import TelegramBot from 'node-telegram-bot-api';
 import { getDefaultLogger } from '../logger.js';
+import { SAFETY_FIRST, looksLikeEmergency } from '../emergency.js';
+import { OFFICE_PHONE } from '../office.js';
 import { handleTelegramCommand } from './telegram-commands.js';
 
 const logger = getDefaultLogger();
@@ -28,11 +30,54 @@ export function buildTelegramPollingOptions(config = {}) {
   };
 }
 
+const MEDIA_KINDS = {
+  photo: 'photo', video: 'video', video_note: 'video', animation: 'video', document: 'file', sticker: 'sticker',
+  contact: 'contact', location: 'location', venue: 'location', voice: 'voice message', audio: 'audio file'
+};
+// Things Telegram reports about a chat, which no person sent as a message.
+const NOTICES = [
+  'new_chat_members', 'left_chat_member', 'new_chat_title', 'new_chat_photo', 'delete_chat_photo',
+  'group_chat_created', 'supergroup_chat_created', 'channel_chat_created', 'migrate_to_chat_id',
+  'migrate_from_chat_id', 'pinned_message', 'message_auto_delete_timer_changed', 'write_access_allowed',
+  'connected_website', 'successful_payment', 'boost_added', 'chat_background_set', 'forum_topic_created',
+  'forum_topic_edited', 'forum_topic_closed', 'forum_topic_reopened', 'video_chat_scheduled',
+  'video_chat_started', 'video_chat_ended', 'video_chat_participants_invited'
+];
+
+/** Describe a message the assistant cannot read, or null for a chat notice. */
+export function describeTelegramMedia(msg) {
+  if (NOTICES.some((key) => msg[key] !== undefined)) return null;
+  const type = Object.keys(MEDIA_KINDS).find((key) => msg[key]);
+  const content = msg[type];
+  const file = Array.isArray(content) ? content.at(-1) : content;
+  const place = msg.location || msg.venue?.location;
+  return {
+    channel: 'Telegram',
+    chatId: String(msg.chat.id),
+    messageId: String(msg.message_id || `${msg.date || Date.now()}`),
+    albumId: msg.media_group_id || null,
+    what: MEDIA_KINDS[type] || 'message',
+    name: [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '),
+    username: msg.from?.username || '',
+    phone: msg.contact?.phone_number || '',
+    text: [msg.caption, msg.venue?.title, msg.venue?.address].filter(Boolean).join('\n'),
+    contact: msg.contact
+      ? {
+          name: [msg.contact.first_name, msg.contact.last_name].filter(Boolean).join(' ').slice(0, 100),
+          phone: String(msg.contact.phone_number || '').slice(0, 30)
+        }
+      : null,
+    location: place ? { lat: place.latitude, lng: place.longitude } : null,
+    fileId: file?.file_id || null
+  };
+}
+
 export class TelegramAdapter {
   constructor(config, messageHandler, options = {}) {
     this.config = config;
     this.messageHandler = messageHandler;
     this.webAppDataHandler = options.webAppDataHandler || null;
+    this.mediaHandler = options.mediaHandler || null;
     this.bot = null;
     this.ready = false;
 
@@ -58,7 +103,8 @@ export class TelegramAdapter {
           await this._handleWebAppData(msg);
           return;
         }
-        if (msg.text?.startsWith('/')) {
+        // '/service my panel is on fire' needs the warning, not a menu.
+        if (msg.text?.startsWith('/') && !looksLikeEmergency(msg.text)) {
           const handled = await handleTelegramCommand(
             this.bot,
             msg,
@@ -74,11 +120,14 @@ export class TelegramAdapter {
         }
         if (msg.text) {
           await this._handleTextMessage(msg);
+          return;
         }
+        await this._handleMedia(msg);
       } catch (error) {
         logger.error('Telegram message error', { chatId: msg.chat.id, error: error.message });
         try {
-          await this.bot.sendMessage(msg.chat.id, 'Sorry, an error occurred. Please try again.');
+          const danger = looksLikeEmergency([msg.text, msg.caption, msg.web_app_data?.data].join('\n'));
+          await this.bot.sendMessage(msg.chat.id, `${danger ? `${SAFETY_FIRST}\n\n` : ''}Sorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
         } catch (e) { /* best effort */ }
       }
     });
@@ -86,6 +135,17 @@ export class TelegramAdapter {
     this.bot.on('polling_error', (error) => {
       logger.error('Telegram polling error', { error: error.message });
     });
+  }
+
+  /** Photos, files, contacts and anything else without text. Never left unanswered. */
+  async _handleMedia(msg) {
+    const media = describeTelegramMedia(msg);
+    if (!media) return;
+    logger.info('Telegram message without text received', { chatId: msg.chat.id, what: media.what });
+    const reply = this.mediaHandler
+      ? await this.mediaHandler(media)
+      : `${SAFETY_FIRST}\n\nWe could not get your ${media.what} to our staff. Please call us at ${OFFICE_PHONE}.`;
+    if (reply) await this.bot.sendMessage(msg.chat.id, reply);
   }
 
   async _handleWebAppData(msg) {
@@ -100,22 +160,31 @@ export class TelegramAdapter {
       messageId: String(msg.message_id || ''),
       fromName: msg.from?.first_name || 'Unknown'
     });
+    const safety = result?.emergency ? `${SAFETY_FIRST}\n\n` : '';
     if (result?.fields) {
-      await this.bot.sendMessage(msg.chat.id, [
+      await this.bot.sendMessage(msg.chat.id, safety + [
         'Your request was not sent. Please open the app again and fix this:',
-        ...Object.values(result.fields).map((problem) => `• ${problem}`)
+        ...Object.values(result.fields).map((problem) => `• ${problem}`),
+        `Or call us at ${OFFICE_PHONE}.`
       ].join('\n'));
       return;
     }
-    logger.info('Telegram Mini App fallback persisted', {
+    logger.info('Telegram Mini App request handled', {
       chatId: msg.chat.id,
       type: result?.type || 'unknown',
-      sessionId: result?.sessionId || null
+      reference: result?.reference || null,
+      saved: result?.saved === true,
+      alerted: result?.alerted === true
     });
-    await this.bot.sendMessage(
-      msg.chat.id,
-      'We received your request and saved it for our office to follow up. It is not booked until we confirm with you. If it is urgent, call (720) 955-0284.'
-    );
+    if (result?.saved && result.alerted) {
+      await this.bot.sendMessage(msg.chat.id, `${safety}We saved your request and alerted our staff. `
+        + `Reference: ${result.reference}. It is not booked until we confirm with you. `
+        + `If it is urgent, call ${OFFICE_PHONE}.`);
+      return;
+    }
+    await this.bot.sendMessage(msg.chat.id, safety + (result?.saved
+      ? `We saved your request (reference ${result.reference}) but could not alert our staff yet. Please call us at ${OFFICE_PHONE} so we know about it.`
+      : `We could not save your request. Please call us at ${OFFICE_PHONE}.`));
   }
 
   async _handleTextMessage(msg) {
@@ -126,6 +195,8 @@ export class TelegramAdapter {
       text: msg.text,
       chatId: String(chatId),
       userId: String(msg.from?.id || ''),
+      messageId: String(msg.message_id || ''),
+      username: msg.from?.username || '',
       fromName,
       source: 'telegram',
       messageType: 'text',
@@ -141,7 +212,7 @@ export class TelegramAdapter {
     const fileId = type === 'audio' ? msg.audio.file_id : msg.voice.file_id;
     const duration = type === 'audio' ? msg.audio.duration : msg.voice.duration;
 
-    logger.info('Voice message received', { chatId, fromName, type, duration });
+    logger.info('Voice message received', { chatId, type, duration });
     await this.bot.sendChatAction(chatId, 'typing');
 
     try {
@@ -152,7 +223,7 @@ export class TelegramAdapter {
       const maxFileSize = this.config.maxVoiceFileSize || 5 * 1024 * 1024;
       if (file.file_size && file.file_size > maxFileSize) {
         logger.warn('Voice file too large', { chatId, fileSize: file.file_size, maxFileSize });
-        await this.bot.sendMessage(chatId, 'That voice message is too large to process. Please send a shorter message (under 1 minute).');
+        await this._handleMedia(msg);
         return;
       }
 
@@ -167,17 +238,19 @@ export class TelegramAdapter {
       const transcript = await this._transcribeAudio(Buffer.from(audioBuffer), file.file_path);
 
       if (!transcript || !transcript.trim()) {
-        await this.bot.sendMessage(chatId, 'I received your voice message but couldn\'t transcribe any speech. Please try again or type your message.');
+        await this._handleMedia(msg);
         return;
       }
 
-      logger.info('Voice transcribed', { chatId, preview: transcript.substring(0, 80) });
+      logger.info('Voice transcribed', { chatId, length: transcript.length });
 
       // 4. Route through same pipeline as typed text
       const response = await this.messageHandler({
-        text: transcript,
+        text: [msg.caption, transcript].filter(Boolean).join('\n'),
         chatId: String(chatId),
         userId: String(msg.from?.id || ''),
+        messageId: String(msg.message_id || ''),
+        username: msg.from?.username || '',
         fromName,
         source: 'telegram',
         messageType: 'voice',
@@ -188,12 +261,9 @@ export class TelegramAdapter {
       // 5. Respond to same chat
       if (response) await this.bot.sendMessage(chatId, response);
     } catch (error) {
-      // 6. Never silently drop — send explicit error (but don't leak internals to user)
+      // A person can listen to what the bot could not.
       logger.error('Voice transcription failed', { chatId, error: error.message });
-      const userMessage = error.name === 'AbortError'
-        ? 'Voice processing timed out. Please try a shorter message or type your request.'
-        : 'I received your voice message but couldn\'t process it right now. Please try again or type your message.';
-      await this.bot.sendMessage(chatId, userMessage);
+      await this._handleMedia(msg);
     }
   }
 
@@ -239,6 +309,17 @@ export class TelegramAdapter {
   async sendMessage(chatId, message) {
     if (!this.bot) throw new Error('Telegram bot not initialized');
     await this.bot.sendMessage(chatId, message);
+  }
+
+  /** Copy a customer's own message, picture included, into another chat. */
+  async forwardMessage(toChatId, fromChatId, messageId) {
+    if (!this.bot) throw new Error('Telegram bot not initialized');
+    await this.bot.forwardMessage(toChatId, fromChatId, messageId);
+  }
+
+  /** Throws when the bot cannot see that chat. Sends nothing. */
+  async checkChat(chatId) {
+    await this.bot.getChat(chatId);
   }
 
   isReady() { return this.ready; }

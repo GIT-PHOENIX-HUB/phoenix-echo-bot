@@ -26,7 +26,7 @@ test('channel flags control WhatsApp startup and Mini App route registration', a
   assert.match(source, /const whatsappChannel = createWhatsAppChannel\(\s*whatsappConfig/);
   assert.doesNotMatch(source, /await createWhatsAppChannel\(/);
   assert.match(source, /messageRouter\.registerAdapter\('whatsapp', whatsappChannel\)/);
-  assert.match(source, /createWhatsAppMessageHandler\(handleMessage, whatsappConfig\)/);
+  assert.match(source, /createWhatsAppMessageHandler\(handleMessage, whatsappConfig,/);
 
   assert.match(source, /if \(miniAppConfig\.enabled\)/);
   assert.match(source, /registerMiniAppRoutes\(app,/);
@@ -148,7 +148,7 @@ test('the VPS template takes the Telegram token from either name, the documented
   }
 });
 
-test('WhatsApp inbound policy requires text and explicit group allowlisting', () => {
+test('WhatsApp inbound policy takes text, media and explicit group allowlisting', () => {
   assert.deepEqual(normalizeWhatsAppGroupIds('group-a@g.us, group-b@g.us, group-a@g.us'), [
     'group-a@g.us',
     'group-b@g.us'
@@ -162,11 +162,14 @@ test('WhatsApp inbound policy requires text and explicit group allowlisting', ()
   );
   assert.deepEqual(
     evaluateWhatsAppInbound(
-      { chatId: 'customer@c.us', isGroup: false, body: '', hasMedia: true },
+      { chatId: 'customer@c.us', isGroup: false, body: '', type: 'image', hasMedia: true },
       []
     ),
-    { accepted: false, reason: 'unsupported_or_empty_content' }
+    { accepted: true, text: '', mediaKind: 'photo' }
   );
+  assert.equal(evaluateWhatsAppInbound({ chatId: 'c@c.us', type: 'vcard', body: 'BEGIN:VCARD' }).mediaKind, 'contact');
+  assert.equal(evaluateWhatsAppInbound({ chatId: 'c@c.us', type: 'e2e_notification', body: '' }).accepted, false);
+  assert.equal(evaluateWhatsAppInbound({ chatId: 'status@broadcast', type: 'image', hasMedia: true }).accepted, false);
   assert.deepEqual(
     evaluateWhatsAppInbound(
       { chatId: 'group-a@g.us', isGroup: true, body: 'private group message' },

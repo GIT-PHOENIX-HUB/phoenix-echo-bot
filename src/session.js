@@ -49,6 +49,11 @@ function contentToText(content) {
   }
 }
 
+/** WhatsApp session names contain the customer's phone number. Keep it out of logs. */
+export function withoutPhone(sessionId) {
+  return /^whatsapp-/i.test(sessionId) ? sessionId.replace(/\d{5,}/g, (digits) => `***${digits.slice(-2)}`) : sessionId;
+}
+
 export class SessionManager {
   constructor(workspace) {
     this.workspace = workspace;
@@ -108,7 +113,7 @@ export class SessionManager {
     const path = this.getSessionPath(sessionId);
     
     if (!existsSync(path)) {
-      console.log(`[Session] Creating new session: ${sessionId}`);
+      console.log(`[Session] Creating new session: ${withoutPhone(sessionId)}`);
       return [];
     }
 
@@ -119,16 +124,16 @@ export class SessionManager {
         try {
           return JSON.parse(line);
         } catch {
-          console.warn(`[Session] Invalid JSON line in ${sessionId}, skipping`);
+          console.warn(`[Session] Invalid JSON line in ${withoutPhone(sessionId)}, skipping`);
           return null;
         }
       }).filter(Boolean);
       
-      console.log(`[Session] Loaded ${messages.length} messages from ${sessionId}`);
+      console.log(`[Session] Loaded ${messages.length} messages from ${withoutPhone(sessionId)}`);
       return messages;
     } catch (error) {
       if (strict) throw error;
-      console.error(`[Session] Error loading ${sessionId}:`, error);
+      console.error(`[Session] Error loading ${withoutPhone(sessionId)}:`, error);
       return [];
     }
   }
@@ -237,7 +242,7 @@ export class SessionManager {
     const path = this.getSessionPath(sessionId);
     if (existsSync(path)) {
       await writeFile(path, '', 'utf-8');
-      console.log(`[Session] Cleared: ${sessionId}`);
+      console.log(`[Session] Cleared: ${withoutPhone(sessionId)}`);
     }
   }
 
@@ -367,7 +372,7 @@ export class SessionManager {
       compressionRatio: ((1 - (finalTokens / originalTokens)) * 100).toFixed(1) + '%'
     };
 
-    console.log(`[Session] Compacted ${sessionId}: ${originalCount} messages (${originalTokens} tokens) -> ${compacted.length} messages (${finalTokens} tokens)`);
+    console.log(`[Session] Compacted ${withoutPhone(sessionId)}: ${originalCount} messages (${originalTokens} tokens) -> ${compacted.length} messages (${finalTokens} tokens)`);
     
     return result;
   }

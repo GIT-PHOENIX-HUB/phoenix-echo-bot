@@ -1,20 +1,28 @@
 /**
- * Phoenix Echo Gateway - remembers which Mini App requests were accepted
+ * Phoenix Echo Gateway - takes charge of every customer request
  *
- * The app sends the same submissionId every time it retries one request. This
- * makes a retry, a double tap or a repeat after a restart return the first
- * receipt instead of creating a second job.
+ * Order matters: save the whole request, offer it to the runtime, then alert staff
+ * unless the runtime really took it. Each step is written down, so a crash at any
+ * point leaves a record that is picked up at the next start.
+ *
+ * The app sends the same submissionId every time it retries. A repeat gets the first
+ * answer, and is never offered to the runtime again if the runtime might have it:
+ * the runtime does not read Idempotency-Key, so a second copy would be a second job.
  */
 
 import { createHash } from 'crypto';
 import { getDefaultLogger } from './logger.js';
 
 const logger = getDefaultLogger();
-
-export const INTAKE_SESSION = 'miniapp-intake';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const REFERENCE_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // nothing that reads like another
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
+
+function referenceFor(key, fingerprint) {
+  const bytes = createHash('sha256').update(`${key}\n${fingerprint}`).digest().subarray(0, 8);
+  return `PE-${[...bytes].map((byte) => REFERENCE_LETTERS[byte % 32]).join('')}`;
+}
 
 export class DuplicateMismatchError extends Error {
   constructor() {
@@ -23,13 +31,17 @@ export class DuplicateMismatchError extends Error {
   }
 }
 
+/**
+ * record.runtime is one of:
+ *   'accepted'  - the runtime has it and gave a receipt
+ *   'refused'   - it certainly does not have it, so it may be offered again
+ *   'uncertain' - it may have it (a timeout, a crash, an unclear answer)
+ *   'none'      - it was never meant to go there
+ */
 export class IntakeLedger {
-  constructor({ persistence, ttlMs = DAY_MS, maxEntries = 5000, now = Date.now } = {}) {
-    this.persistence = persistence;
-    this.ttlMs = ttlMs;
-    this.maxEntries = maxEntries;
-    this.now = now;
-    this.done = new Map();
+  constructor({ store = null, alerts = null, ttlMs = DAY_MS, maxEntries = 5000, now = Date.now } = {}) {
+    Object.assign(this, { store, alerts, ttlMs, maxEntries, now });
+    this.records = new Map();
     this.running = new Map();
     this.loading = null;
   }
@@ -38,72 +50,158 @@ export class IntakeLedger {
     return sha(`${customerId}\n${submissionId}`);
   }
 
+  /** Read earlier requests, and queue alerts for the ones no person was told about. */
   async load() {
     this.loading ??= (async () => {
-      if (typeof this.persistence?.load !== 'function') return;
-      for (const entry of await this.persistence.load(INTAKE_SESSION, { strict: true })) {
-        if (entry?.key && entry.fingerprint) this.remember(entry);
+      const found = new Map();
+      for (const entry of (await this.store?.load()) || []) this.fold(found, entry);
+      for (const [key, record] of found) {
+        if (!this.records.has(key) && !this.expired(record)) this.records.set(key, record);
+      }
+      const pending = [...found.keys()]
+        .map((key) => this.records.get(key))
+        .filter((record) => record && this.needsAlert(record) && !this.running.has(record.key));
+      if (pending.length > 0) {
+        logger.warn('Customer requests from an earlier run still need a staff alert', { count: pending.length });
+        this.alerts?.restore(pending.map((record) => this.alertFor(record)));
       }
     })().catch((error) => {
-      // Keep taking requests: refusing every customer is worse than the small chance
-      // of a repeat right after a restart, which the runtime may also catch.
+      // Keep taking requests: refusing every customer is worse than a small chance
+      // of a repeat right after a restart.
       this.loading = null; // read again on the next request
-      logger.error('MiniApp intake record could not be read', { error: error.message });
+      logger.error('Customer request record could not be read', { error: error.message });
     });
     return this.loading;
   }
 
-  remember({ key, fingerprint, result, ts }) {
-    const at = Date.parse(ts);
-    if (!(this.now() - at < this.ttlMs)) return;
-    this.done.delete(key);
-    this.done.set(key, { fingerprint, result, at });
-    while (this.done.size > this.maxEntries) this.done.delete(this.done.keys().next().value);
+  fold(found, entry) {
+    if (entry?.event === 'request' && entry.key && entry.fingerprint) {
+      // No outcome was written yet, so if it was offered the runtime may have it.
+      found.set(entry.key, { ...entry, saved: true, alerted: false });
+      return;
+    }
+    const record = found.get(entry?.key);
+    if (!record) return;
+    if (entry.event === 'runtime') {
+      Object.assign(record, { runtime: entry.runtime, receipt: entry.receipt, alertWanted: entry.alertWanted });
+    } else if (entry.event === 'alerted') {
+      record.alerted = true;
+    }
+  }
+
+  needsAlert(record) {
+    return !record.alerted && (record.runtime !== 'accepted' || record.alertWanted);
+  }
+
+  /** A request nobody was told about never expires. */
+  expired(record) {
+    return !this.needsAlert(record) && !(this.now() - Date.parse(record.receivedAt) < this.ttlMs);
+  }
+
+  async write(entry) {
+    if (!this.store) return false;
+    try {
+      await this.store.append({ ...entry, ts: new Date(this.now()).toISOString() });
+      return true;
+    } catch (error) {
+      logger.error('CUSTOMER REQUEST COULD NOT BE SAVED', { reference: entry.reference, error: error.code || error.name });
+      return false;
+    }
   }
 
   /**
-   * Run `work` once per key. `work` returns the result to hand back on repeats.
-   * A failure is not remembered, so the customer can try again.
+   * Take one request. `offer(record)` hands it to the runtime and returns
+   * { runtime, receipt }; leave it out for requests that only staff can handle.
+   * Resolves { accepted, saved, alerted, reference, receipt, duplicate }.
    */
-  async once({ key, content, details = {} }, work) {
+  async take({ key, content, request, source }, offer = null) {
     await this.load();
-    const fingerprint = sha(JSON.stringify(content));
-    if (this.now() - this.done.get(key)?.at >= this.ttlMs) this.done.delete(key);
-    const previous = this.running.get(key) || this.done.get(key);
-    if (previous) {
-      if (previous.fingerprint !== fingerprint) throw new DuplicateMismatchError();
-      return { result: previous.promise ? await previous.promise : previous.result, duplicate: true };
+    const fingerprint = sha(JSON.stringify(content ?? request));
+    const running = this.running.get(key);
+    let record = this.records.get(key);
+    if (record && this.expired(record)) {
+      this.records.delete(key);
+      record = undefined;
     }
+    const previous = running || record;
+    if (previous && previous.fingerprint !== fingerprint) throw new DuplicateMismatchError();
+    if (running) return { ...await running.promise, duplicate: true };
 
-    const promise = work();
+    record ??= {
+      key,
+      fingerprint,
+      reference: referenceFor(key, fingerprint),
+      receivedAt: new Date(this.now()).toISOString(),
+      source,
+      request,
+      runtime: offer ? 'uncertain' : 'none',
+      receipt: null,
+      saved: false,
+      alerted: false,
+      fresh: true
+    };
+    const promise = this.handle(record, offer);
     this.running.set(key, { fingerprint, promise });
     try {
-      const result = await promise;
-      await this.record({ key, fingerprint, result, details });
-      return { result, duplicate: false };
+      return { ...await promise, duplicate: Boolean(previous) };
     } finally {
       this.running.delete(key);
     }
   }
 
-  async record({ key = null, fingerprint = null, result, details = {} }) {
-    const entry = {
-      role: 'system',
-      type: 'miniapp_intake',
-      key,
-      fingerprint,
-      result,
-      details,
-      ts: new Date(this.now()).toISOString()
+  async handle(record, offer) {
+    const { fresh } = record;
+    delete record.fresh;
+    this.remember(record);
+    if (!record.saved && !record.alerted && record.runtime !== 'accepted') {
+      const { key, fingerprint, reference, receivedAt, source, request } = record;
+      record.saved = await this.write({
+        event: 'request', key, fingerprint, reference, receivedAt, source, request,
+        runtime: offer ? 'uncertain' : 'none'
+      });
+    }
+
+    if (offer && this.needsAlert(record) && (fresh || record.runtime === 'refused')) {
+      const { runtime, receipt = null } = await offer(record);
+      const alertWanted = runtime !== 'accepted' || Boolean(this.alerts && !this.alerts.problem());
+      Object.assign(record, { runtime, receipt, alertWanted });
+      await this.write({ event: 'runtime', key: record.key, reference: record.reference, runtime, receipt, alertWanted });
+    }
+
+    if (this.needsAlert(record) && this.alerts) {
+      const delivery = this.alerts.deliver(this.alertFor(record));
+      // Once the runtime has it, the customer's answer does not wait for the note.
+      if (record.runtime !== 'accepted') await delivery;
+    }
+    return {
+      accepted: record.runtime === 'accepted',
+      saved: record.saved,
+      alerted: record.alerted,
+      reference: record.reference,
+      receipt: record.receipt
     };
-    if (key) this.remember(entry);
-    if (typeof this.persistence?.append !== 'function') return;
-    try {
-      await this.persistence.append(INTAKE_SESSION, entry);
-    } catch (error) {
-      // The runtime already has the request; failing the customer here would
-      // make them send it twice.
-      logger.error('MiniApp intake record could not be written', { error: error.message });
+  }
+
+  alertFor(record) {
+    return {
+      id: record.key,
+      reference: record.reference,
+      since: record.receivedAt,
+      record,
+      onDelivered: async () => {
+        record.alerted = true;
+        await this.write({ event: 'alerted', key: record.key, reference: record.reference });
+      }
+    };
+  }
+
+  remember(record) {
+    this.records.delete(record.key);
+    this.records.set(record.key, record);
+    if (this.records.size <= this.maxEntries) return;
+    for (const [key, old] of this.records) {
+      if (this.records.size <= this.maxEntries) return;
+      if (!this.needsAlert(old) && !this.running.has(key)) this.records.delete(key);
     }
   }
 }

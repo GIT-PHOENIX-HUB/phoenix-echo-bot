@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import {
   forwardMiniAppSubmission,
+  isLiveAcceptance,
   normalizeMiniAppSubmission,
   publicRuntimeReceipt,
   registerMiniAppRoutes
@@ -164,6 +165,34 @@ test('upstream 4xx status is preserved and upstream 5xx becomes 502', async () =
     ),
     (error) => error.status === 502 && error.message === 'Backend rejected submission'
   );
+});
+
+test('a runtime that refuses the sign-in is a server fault, not the customer\'s', async () => {
+  for (const status of [401, 403]) {
+    await assert.rejects(
+      forwardMiniAppSubmission({ type: 'service_request' }, {
+        runtime: { baseUrl: 'http://runtime.test' },
+        fetchImpl: async () => jsonResponse({ detail: 'bad Telegram initData' }, status)
+      }),
+      (error) => error.status === 502 && error.refused === true
+    );
+  }
+});
+
+test('only a live answer with a receipt counts as accepted', () => {
+  for (const yes of [{ receipt_id: 'R-1' }, { id: 7, status: 'queued' }, { receipt: { id: 'J' }, _readiness: 'live' }]) {
+    assert.equal(isLiveAcceptance(yes), true, JSON.stringify(yes));
+  }
+  for (const no of [
+    null, [], {}, { queued: true }, { status: 'accepted' },
+    { queued: true, _readiness: 'scaffold', _scaffold: true },
+    { receipt_id: 'R-1', _scaffold: true }, { receipt_id: 'R-1', _readiness: 'half', _gaps: ['x'] },
+    { receipt_id: 'R-1', _readiness: 'mock' }, { receipt_id: 'R-1', _readiness: null },
+    { receipt_id: 'R-1', status: 'rejected' }, { receipt_id: 'R-1', error: 'no' },
+    { receipt_id: 'R-1', success: false }, { receipt_id: ' ' }, { id: true }
+  ]) {
+    assert.equal(isLiveAcceptance(no), false, JSON.stringify(no));
+  }
 });
 
 test('rejected upstream response bodies are cancelled before returning', async () => {
@@ -434,8 +463,9 @@ test('HTTP forwarding failures use the canonical response envelope', async () =>
   await routes.get('POST /api/miniapp/submit')(req, res);
   assert.equal(res.statusCode, 503);
   assert.equal(res.body.success, false);
-  assert.equal(res.body.data, null);
-  assert.equal(res.body.error, 'Backend not configured');
+  assert.equal(res.body.data.received, false);
+  assert.equal(res.body.data.saved, false);
+  assert.match(res.body.error, /call us at \(720\) 441-7499/);
   assert.equal(res.body.requestId, 'request-failure');
   assert.equal(Number.isNaN(Date.parse(res.body.timestamp)), false);
 });

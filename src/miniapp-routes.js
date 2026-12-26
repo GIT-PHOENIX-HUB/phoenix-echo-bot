@@ -6,8 +6,11 @@
 
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
+import { randomUUID } from 'crypto';
+import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
 import { DuplicateMismatchError, IntakeLedger } from './intake-ledger.js';
-import { detailsNotInRuntime } from './miniapp-notify.js';
+import { completeRequest } from './miniapp-notify.js';
+import { OFFICE_PHONE } from './office.js';
 import { MAINTENANCE_SERVICE_KEYS, validateMiniAppSubmission } from './miniapp-validate.js';
 
 const logger = getDefaultLogger();
@@ -144,12 +147,42 @@ function applySubmissionCors(req, res, allowedOrigin) {
 }
 
 export class MiniAppForwardError extends Error {
-  constructor(message, status = 502, code = 'UPSTREAM_FAILURE') {
+  /** `refused` is true only when the runtime certainly does not have the request. */
+  constructor(message, status = 502, code = 'UPSTREAM_FAILURE', refused = false) {
     super(message);
     this.status = status;
     this.code = code;
+    this.refused = refused;
   }
 }
+
+const RECEIPT_IDS = ['receipt_id', 'request_id', 'id', 'approval_id'];
+const ACCEPTED_STATUSES = new Set([
+  'accepted', 'received', 'queued', 'created', 'stored', 'pending', 'pending_approval', 'ok'
+]);
+
+/** True for the runtime's placeholder, sample and partial answers. */
+export function isPlaceholder(result) {
+  const readiness = result?._readiness;
+  return Boolean(result?._scaffold || result?._mock || result?._gaps)
+    || (readiness !== undefined && readiness !== 'live');
+}
+
+/**
+ * True only when the runtime really took the request: a live answer, no word of
+ * failure, and a receipt someone can look up. Anything else is treated as not taken.
+ */
+export function isLiveAcceptance(result) {
+  if (!result || typeof result !== 'object' || isPlaceholder(result)) return false;
+  if (result.error || result.success === false || result.ok === false) return false;
+  const receipt = publicRuntimeReceipt(result);
+  if (receipt.status !== undefined && !ACCEPTED_STATUSES.has(String(receipt.status).toLowerCase())) return false;
+  return RECEIPT_IDS.some((key) => String(receipt[key] ?? '').trim() && typeof receipt[key] !== 'boolean');
+}
+
+const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);
+// 408 and 409 can follow a request the runtime did take.
+const isRefusal = (status) => status >= 400 && status < 500 && status !== 408 && status !== 409;
 
 export function publicRuntimeReceipt(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return {};
@@ -191,12 +224,12 @@ export async function forwardMiniAppSubmission(data, context = {}) {
 
   const baseUrl = String(runtime?.baseUrl || '').trim().replace(/\/+$/, '');
   if (!baseUrl) {
-    throw new MiniAppForwardError('Backend not configured', 503, 'MISCONFIGURED');
+    throw new MiniAppForwardError('Backend not configured', 503, 'MISCONFIGURED', true);
   }
 
   const timeoutMs = Math.floor(Number(runtime?.timeoutMs ?? 10000));
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120000) {
-    throw new MiniAppForwardError('Backend timeout is misconfigured', 503, 'MISCONFIGURED');
+    throw new MiniAppForwardError('Backend timeout is misconfigured', 503, 'MISCONFIGURED', true);
   }
 
   const controller = new AbortController();
@@ -246,12 +279,20 @@ export async function forwardMiniAppSubmission(data, context = {}) {
         status: upstream.status,
         requestId
       });
+      if (upstream.status === 401 || upstream.status === 403) {
+        // The bot has already checked the customer's sign-in, so this is a setup fault.
+        logger.error('MiniApp submit: the runtime refused the sign-in the bot accepted. '
+          + 'Set the same PHOENIX_TELEGRAM_BOT_TOKEN on the runtime', { requestId });
+        throw new MiniAppForwardError('Backend refused the gateway', 502, 'RUNTIME_SIGN_IN', true);
+      }
       const status = upstream.status >= 400 && upstream.status < 500
         ? upstream.status
         : 502;
       throw new MiniAppForwardError(
         status === 502 ? 'Backend rejected submission' : 'Submission rejected',
-        status
+        status,
+        'UPSTREAM_FAILURE',
+        isRefusal(upstream.status)
       );
     }
 
@@ -279,7 +320,9 @@ export async function forwardMiniAppSubmission(data, context = {}) {
       name: error?.name || 'Error',
       requestId
     });
-    throw new MiniAppForwardError('Backend unreachable');
+    throw new MiniAppForwardError(
+      'Backend unreachable', 502, 'UPSTREAM_FAILURE', NEVER_CONNECTED.has(error?.cause?.code)
+    );
   } finally {
     clearTimeout(timeoutId);
     signal?.removeEventListener('abort', abortFromCaller);
@@ -324,10 +367,10 @@ export function registerMiniAppRoutes(app, deps = {}) {
     persistence,
     runtime,
     miniApp = {},
-    notify = null,
+    passToStaff = null,
     fetchImpl = fetch
   } = deps;
-  const ledger = deps.ledger || new IntakeLedger({ persistence });
+  const ledger = deps.ledger || new IntakeLedger();
   const refuse = (req, res, status, error, data = null) => res.status(status).json(envelope({
     success: false,
     data,
@@ -360,63 +403,47 @@ export function registerMiniAppRoutes(app, deps = {}) {
       return refuse(req, res, 400, 'Request ID is not valid');
     }
 
-    // Without an ID a repeat cannot be recognised, so stop the runtime call if
-    // the customer leaves. With one, let it finish: the retry gets the receipt.
-    const disconnect = new AbortController();
-    const abortOnDisconnect = () => {
-      if (!res.writableEnded) disconnect.abort();
-    };
-    req.once('aborted', abortOnDisconnect);
-    res.once('close', abortOnDisconnect);
     if (req.aborted || res.destroyed) return undefined;
 
-    const key = submissionId
-      ? ledger.key(req.telegramUser?.id || 'gateway', submissionId)
-      : null;
-    const details = detailsNotInRuntime(data);
-    const forward = async () => {
-      const forwarded = await forwardMiniAppSubmission(data, {
-        runtime: currentRuntime(),
-        initData: req.get('X-Telegram-Init-Data') || '',
-        requestId,
-        idempotencyKey: key || '',
-        signal: key ? undefined : disconnect.signal,
-        fetchImpl
-      });
-      const receipt = publicRuntimeReceipt(forwarded.result);
-      if (notify) void notify(data, receipt);
-      return {
-        received: true,
-        type: normalized.type,
-        ...(Object.keys(receipt).length > 0 ? { receipt } : {})
-      };
+    // From here the request is finished even if the customer leaves: it is saved and
+    // staff are told, and a retry with the same ID gets the answer.
+    const key = ledger.key(req.telegramUser?.id || 'gateway', submissionId || randomUUID());
+    const initData = req.get('X-Telegram-Init-Data') || '';
+    const offer = async () => {
+      try {
+        const { result } = await forwardMiniAppSubmission(data, {
+          runtime: currentRuntime(), initData, requestId, idempotencyKey: key, fetchImpl
+        });
+        if (isLiveAcceptance(result)) return { runtime: 'accepted', receipt: publicRuntimeReceipt(result) };
+        const placeholder = isPlaceholder(result);
+        logger.warn('MiniApp submit: the runtime answered but did not take the request', { placeholder, requestId });
+        return { runtime: placeholder ? 'refused' : 'uncertain' };
+      } catch (error) {
+        logger.error('MiniApp submit: not taken by the runtime', { error: error.message, requestId });
+        return { runtime: error.refused ? 'refused' : 'uncertain' };
+      }
     };
 
+    let outcome;
     try {
-      let outcome;
-      if (key) {
-        outcome = await ledger.once({ key, content: [normalized, details], details }, forward);
-      } else {
-        const result = await forward();
-        await ledger.record({ result, details });
-        outcome = { result, duplicate: false };
-      }
-      if (req.aborted || res.destroyed) return undefined;
-      return res.json(envelope({
-        data: { ...outcome.result, ...(outcome.duplicate ? { duplicate: true } : {}) },
-        requestId
-      }));
+      const request = completeRequest(data);
+      outcome = await ledger.take({ key, content: [normalized, request], request, source: 'mini app' }, offer);
     } catch (error) {
-      if (error.code === 'CLIENT_ABORTED' || req.aborted || res.destroyed) return undefined;
+      if (req.aborted || res.destroyed) return undefined;
       if (error instanceof DuplicateMismatchError) return refuse(req, res, 409, error.message);
       logger.error('MiniApp submit failed', { error: error.message, requestId });
-      return error instanceof MiniAppForwardError
-        ? refuse(req, res, error.status, error.message)
-        : refuse(req, res, 502, 'Backend unreachable');
-    } finally {
-      req.removeListener('aborted', abortOnDisconnect);
-      res.removeListener('close', abortOnDisconnect);
+      return refuse(req, res, 500, `Please call us at ${OFFICE_PHONE}`, { received: false, saved: false, alerted: false });
     }
+    if (req.aborted || res.destroyed) return undefined;
+
+    const { accepted, saved, alerted, reference, receipt, duplicate } = outcome;
+    const repeat = duplicate ? { duplicate: true } : {};
+    if (accepted) {
+      return res.json(envelope({ data: { received: true, type: normalized.type, receipt, ...repeat }, requestId }));
+    }
+    const answer = { received: false, saved, alerted, type: normalized.type, reference, ...repeat };
+    if (saved && alerted) return res.json(envelope({ data: answer, requestId }));
+    return refuse(req, res, 503, `Please call us at ${OFFICE_PHONE}`, answer);
   });
 
   app.post('/api/miniapp/chat', cors, async (req, res) => {
@@ -431,6 +458,12 @@ export function registerMiniAppRoutes(app, deps = {}) {
     // opens someone else's conversation.
     const conversation = String(req.body.sessionId || 'default').slice(0, 64);
     const session = `miniapp-${req.telegramUser?.id || 'gateway'}-${conversation}`;
+    const urgent = looksLikeEmergency(message);
+    if (urgent && passToStaff) {
+      void passToStaff({
+        channel: 'Mini app chat', chatId: req.telegramUser?.id || 'gateway', messageId: requestId, what: 'emergency words', text: message
+      });
+    }
     try {
       const response = await handleMessage(session, message, {
         requestId,
@@ -438,9 +471,12 @@ export function registerMiniAppRoutes(app, deps = {}) {
         audience: 'customer'
       });
       if (!response) throw new Error('Assistant returned no answer');
-      return res.json(envelope({ data: { response }, requestId }));
+      return res.json(envelope({
+        data: { response: urgent ? `${SAFETY_FIRST}\n\n${response}` : response }, requestId
+      }));
     } catch (error) {
       logger.error('MiniApp chat error', { error: error.message, requestId });
+      if (urgent) return res.json(envelope({ data: { response: SAFETY_FIRST }, requestId }));
       return refuse(req, res, 502, 'Chat is unavailable right now');
     }
   });

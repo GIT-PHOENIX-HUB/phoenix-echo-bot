@@ -28,7 +28,7 @@ test('Telegram consumes web_app_data through the durable fallback handler', asyn
     bot,
     async webAppDataHandler(message) {
       fallback.push(message);
-      return { type: 'service_request', sessionId: 'miniapp-fallback-123' };
+      return { type: 'service_request', saved: true, alerted: true, reference: 'PE-TEST2345' };
     }
   });
 
@@ -41,7 +41,7 @@ test('Telegram consumes web_app_data through the durable fallback handler', asyn
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].chatId, '123');
   assert.equal(bot.sent.length, 1);
-  assert.match(bot.sent[0].text, /received your request/i);
+  assert.match(bot.sent[0].text, /saved your request and alerted our staff.*PE-TEST2345/i);
 });
 
 test('Telegram slash commands open the configured Mini App URL', async () => {

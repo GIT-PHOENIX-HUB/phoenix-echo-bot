@@ -11,7 +11,8 @@ import {
   validateTelegramInitData
 } from '../src/http-auth.js';
 import { loadConfig } from '../src/config.js';
-import { persistTelegramMiniAppFallback } from '../src/miniapp-fallback.js';
+import { IntakeLedger } from '../src/intake-ledger.js';
+import { takeTelegramMiniAppFallback } from '../src/miniapp-fallback.js';
 import {
   configuredMiniAppOrigin,
   forwardMiniAppSubmission,
@@ -435,7 +436,7 @@ test('registered submit route forwards a translated request across the live HTTP
         body: JSON.parse(Buffer.concat(chunks).toString('utf8'))
       };
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end('{"queued":true}');
+      res.end('{"receipt_id":"R-1"}');
     });
   });
   await new Promise((resolve) => runtimeServer.listen(0, '127.0.0.1', resolve));
@@ -491,13 +492,10 @@ test('registered submit route forwards a translated request across the live HTTP
   assert.equal(upstreamRequest.body.property_type, 'commercial');
 });
 
-test('Telegram sendData fallback is normalized and appended durably', async () => {
+test('a request sent through a Telegram message is checked, translated and saved whole', async () => {
   const writes = [];
-  const result = await persistTelegramMiniAppFallback({
-    async append(sessionId, entry) {
-      writes.push({ sessionId, entry });
-    }
-  }, {
+  const ledger = new IntakeLedger({ store: { load: async () => [], append: async (entry) => { writes.push(entry); } } });
+  const result = await takeTelegramMiniAppFallback(ledger, {
     data: JSON.stringify({
       type: 'maintenance_request',
       serviceCode: 'GEN_BATT',
@@ -509,18 +507,14 @@ test('Telegram sendData fallback is normalized and appended durably', async () =
     userId: '456'
   });
 
-  assert.equal(result.sessionId, 'miniapp-fallback-123');
   assert.equal(result.type, 'maintenance_request');
+  assert.equal(result.saved, true);
+  assert.equal(result.accepted, false);
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].entry.type, 'miniapp_fallback');
-  assert.match(writes[0].entry.content, /"service_key":"battery"/);
-  await assert.rejects(
-    persistTelegramMiniAppFallback({ append: async () => {} }, {
-      data: 'not-json',
-      chatId: '123'
-    }),
-    /valid JSON/
-  );
+  assert.deepEqual(writes[0].request, {
+    type: 'maintenance_request', name: 'Customer', phone: '(720) 555-0123', serviceCode: 'GEN_BATT', generatorModel: 'Guardian'
+  });
+  await assert.rejects(takeTelegramMiniAppFallback(ledger, { data: 'not-json', chatId: '123' }), /valid JSON/);
 });
 
 test('channel runbooks describe only active registrations and exact rollback paths', async () => {

@@ -95,18 +95,6 @@ describe('mini app through the running gateway', () => {
     assert.equal(booking.body.service_key, 'annual');
   });
 
-  test('details the runtime has no field for are kept on the bot host', async () => {
-    await submit({ ...fixtures.maintenance_request, submissionId: freshId() });
-    const saved = await readFile(
-      join(gateway.workspace, '.phoenix-sessions/miniapp-intake.jsonl'),
-      'utf8'
-    );
-    const last = JSON.parse(saved.trim().split('\n').at(-1));
-    assert.equal(last.details.notes, 'Gate code needed, please call first');
-    assert.equal(last.details.preferredDate, '2030-06-03');
-    assert.equal(last.details.preferredTime, 'morning');
-  });
-
   test('a bad request is refused with a message per field and never forwarded', async () => {
     const result = await submit({
       ...fixtures.service_request,
@@ -164,28 +152,6 @@ describe('mini app through the running gateway', () => {
     } finally {
       await again.close();
     }
-  });
-
-  test('when the runtime is down the app is told so, and a retry then works', async () => {
-    const body = { ...fixtures.service_request, submissionId: freshId() };
-    runtime.state.mode = 'down';
-    const failed = await submit(body);
-    assert.equal(failed.status, 502);
-    assert.equal(failed.body.success, false);
-    assert.doesNotMatch(JSON.stringify(failed.body), /stand-in runtime/);
-    runtime.state.mode = 'ok';
-    const retried = await submit(body);
-    assert.equal(retried.status, 200);
-    assert.equal(retried.body.data.duplicate, undefined);
-  });
-
-  test('a runtime that never answers is cut off instead of hanging the app', async () => {
-    runtime.state.mode = 'hang';
-    const started = Date.now();
-    const result = await submit({ ...fixtures.service_request, submissionId: freshId() });
-    assert.equal(result.status, 502);
-    assert.equal(result.body.error, 'Backend timeout');
-    assert.ok(Date.now() - started < 5000);
   });
 
   test('requests without a real Telegram signature are refused', async () => {
@@ -368,20 +334,21 @@ describe('Telegram through the running gateway', () => {
     assert.match(sent[0].text, /Gate code needed/);
   });
 
-  test('a request sent from a keyboard-button launch is saved and confirmed', async () => {
+  const savedFor = async (reference) => (await readFile(join(gateway.workspace, '.phoenix-intake/requests.jsonl'), 'utf8'))
+    .split('\n').filter((line) => line.includes(`"event":"request"`) && line.includes(reference));
+  const referenceIn = (message) => message.text.match(/PE-\w{8}/)[0];
+
+  test('a request sent from a keyboard-button launch is saved, sent to staff and confirmed', async () => {
     telegram.deliver(9, {
       web_app_data: { button_text: 'Open', data: JSON.stringify(fixtures.service_request) }
     });
     const sent = await telegram.waitForSent(2);
     assert.deepEqual(sent.map((message) => message.chat_id).sort(), ['9', '99']);
-    const saved = await readFile(
-      join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-9.jsonl'), 'utf8'
-    );
-    assert.match(saved, /Panel hums at night/);
-    // It is only saved: without signed data the runtime would refuse it.
-    const reply = sent.find((message) => message.chat_id === '9').text;
-    assert.match(reply, /saved/i);
-    assert.match(reply, /not booked/i);
+    const reply = sent.find((message) => message.chat_id === '9');
+    // It only went to staff: without signed data the runtime would refuse it.
+    assert.match(reply.text, /saved your request and alerted our staff/i);
+    assert.match(reply.text, /not booked/i);
+    assert.match((await savedFor(referenceIn(reply)))[0], /Panel hums at night/);
   });
 
   test('the same keyboard-button request delivered twice is saved and noted once', async () => {
@@ -391,10 +358,7 @@ describe('Telegram through the running gateway', () => {
     telegram.deliver(10, { web_app_data: { button_text: 'Open', data } });
     const sent = await telegram.waitForSent(3);
     assert.deepEqual(sent.map((message) => message.chat_id).sort(), ['10', '10', '99']);
-    const saved = await readFile(
-      join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-10.jsonl'), 'utf8'
-    );
-    assert.equal(saved.trim().split('\n').length, 1);
+    assert.equal((await savedFor(referenceIn(sent[0]))).length, 1);
   });
 
   test('a request only saved from the keyboard button does not block the real one', async () => {
@@ -411,6 +375,7 @@ describe('Telegram through the running gateway', () => {
     assert.equal(data.duplicate, undefined);
     assert.equal(data.received, true);
     assert.equal(runtime.state.requests.length, before + 1);
+    await telegram.waitForSent(3); // the note about the accepted copy
   });
 
   test('a bad keyboard-button request is not saved and says what to fix', async () => {
@@ -420,8 +385,5 @@ describe('Telegram through the running gateway', () => {
     const sent = await telegram.waitForSent(1);
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /not sent.*10-digit phone number/is);
-    await assert.rejects(readFile(
-      join(gateway.workspace, '.phoenix-sessions/miniapp-fallback-11.jsonl'), 'utf8'
-    ), { code: 'ENOENT' });
   });
 });

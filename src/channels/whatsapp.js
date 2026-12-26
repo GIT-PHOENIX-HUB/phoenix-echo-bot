@@ -124,7 +124,6 @@ export class WhatsAppChannel {
         const chatId = chat.id._serialized;
 
         logger.info('WhatsApp message received', {
-          from: contact.number,
           isGroup: chat.isGroup,
           messageType: message.type,
           hasMedia: message.hasMedia
@@ -134,14 +133,15 @@ export class WhatsAppChannel {
           {
             chatId,
             isGroup: chat.isGroup,
-            body: message.body
+            body: message.body,
+            type: message.type,
+            hasMedia: message.hasMedia,
+            isStatus: message.isStatus
           },
           this.config.allowedGroupIds
         );
         if (!policy.accepted) {
           logger.info('WhatsApp message ignored by inbound policy', {
-            from: contact.number,
-            chatId,
             isGroup: chat.isGroup,
             messageType: message.type,
             hasMedia: message.hasMedia,
@@ -160,6 +160,10 @@ export class WhatsAppChannel {
             isGroup: chat.isGroup,
             groupName: chat.isGroup ? chat.name : null,
             body: policy.text,
+            mediaKind: policy.mediaKind,
+            location: message.location
+              ? { lat: Number(message.location.latitude), lng: Number(message.location.longitude) }
+              : null,
             type: message.type,
             timestamp: message.timestamp,
             hasMedia: message.hasMedia,
@@ -183,7 +187,6 @@ export class WhatsAppChannel {
       try {
         const chat = await message.getChat();
         logger.info('WhatsApp message sent', {
-          to: chat.id._serialized,
           isGroup: chat.isGroup,
           messageType: message.type
         });
@@ -246,7 +249,7 @@ export class WhatsAppChannel {
 
   /**
    * Send a message
-   * @param {string} to - Phone number (e.g., '17209550284@c.us') or chat ID
+   * @param {string} to - Phone number (e.g., '17205550123@c.us') or chat ID
    * @param {string} text - Message text
    * @returns {Promise<Object>} Sent message
    */
@@ -267,7 +270,6 @@ export class WhatsAppChannel {
       const message = await this.client.sendMessage(chatId, text);
       
       logger.info('WhatsApp message sent', {
-        to: chatId,
         length: text.length
       });
 
@@ -277,7 +279,6 @@ export class WhatsAppChannel {
       };
     } catch (error) {
       logger.error('Failed to send WhatsApp message', {
-        to,
         error: error.message
       });
       throw error;

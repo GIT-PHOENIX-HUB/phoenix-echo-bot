@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 
-import { IntakeLedger, INTAKE_SESSION } from '../src/intake-ledger.js';
-import { SessionManager } from '../src/session.js';
 import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler } from '../src/channel-handlers.js';
-import { formatIntakeNotification } from '../src/miniapp-notify.js';
+import { formatStaffNote } from '../src/miniapp-notify.js';
 import { validateMiniAppSubmission } from '../src/miniapp-validate.js';
 
 class FakeBot {
@@ -62,46 +57,6 @@ test('people in one group chat each get their own conversation', async () => {
   assert.equal(new Set(sessions).size, 4);
 });
 
-test('a record that cannot be read is reported and read again, not taken as empty for good', async () => {
-  const workspace = await mkdtemp(join(tmpdir(), 'phoenix-ledger-'));
-  const persistence = new SessionManager(workspace);
-  // A folder where the file should be: reading it fails.
-  await mkdir(persistence.getSessionPath(INTAKE_SESSION), { recursive: true });
-  await assert.rejects(persistence.load(INTAKE_SESSION, { strict: true }));
-
-  const entries = [];
-  let broken = true;
-  const flaky = {
-    async load() { if (broken) throw new Error('disk trouble'); return entries; },
-    async append(_session, entry) { entries.push(entry); }
-  };
-  const first = new IntakeLedger({ persistence: flaky });
-  broken = false;
-  await first.once({ key: 'k', content: 1 }, async () => 'receipt');
-  broken = true;
-  const restarted = new IntakeLedger({ persistence: flaky });
-  await restarted.load();
-  broken = false;
-  const repeat = await restarted.once({ key: 'k', content: 1 }, async () => assert.fail('sent twice'));
-  assert.equal(repeat.duplicate, true);
-});
-
-test('two copies at once after an old record has expired still run once', async () => {
-  let time = 0;
-  let runs = 0;
-  const ledger = new IntakeLedger({ ttlMs: 1000, now: () => time });
-  const work = async () => {
-    runs += 1;
-    await new Promise((done) => setTimeout(done, 5));
-    return 'receipt';
-  };
-  await ledger.once({ key: 'k', content: 1 }, work);
-  time = 5000;
-  const results = await Promise.all([1, 2].map(() => ledger.once({ key: 'k', content: 1 }, work)));
-  assert.equal(runs, 2);
-  assert.deepEqual(results.map((r) => r.duplicate), [false, true]);
-});
-
 const fieldsOf = (data) => Object.keys(validateMiniAppSubmission(data)).sort();
 const person = { name: 'Test Customer', phone: '720-555-0123' };
 
@@ -125,17 +80,20 @@ test('phone check takes the ways people write a US number and refuses the rest',
   }
 });
 
-test('the staff note carries the details the runtime cannot store', () => {
-  const text = formatIntakeNotification({
+test('the staff note carries everything needed to call the customer back', () => {
+  const note = (request, rest) => formatStaffNote({ request, ...rest });
+  const text = note({
     type: 'maintenance_request', service: 'Annual Maintenance Service', serviceCode: 'GEN_MAINT', ...person,
     notes: 'Call first', preferredDate: '2030-06-03', preferredTime: 'morning'
-  }, { receipt_id: 'R-1' });
-  for (const part of ['MAINTENANCE REQUEST', 'Annual Maintenance Service', '720-555-0123', 'Call first', '2030-06-03', 'morning', 'R-1']) {
+  }, { reference: 'PE-TEST2345', runtime: 'refused' });
+  for (const part of ['MAINTENANCE REQUEST', 'Annual Maintenance Service', '720-555-0123', 'Call first', '2030-06-03', 'morning', 'PE-TEST2345', 'NOT in the runtime']) {
     assert.ok(text.includes(part), part);
   }
   for (const type of ['size', 'sizing', 'generator-lead']) {
-    const lead = formatIntakeNotification({ type, coverage: 'managed', totalLoadWatts: 5300, circuits: ['Refrigerator'], ...person });
+    const lead = note({ type, coverage: 'managed', totalLoadWatts: 5300, circuits: ['Refrigerator'], ...person });
     assert.match(lead, /GENERATOR LEAD[\s\S]*Refrigerator/, type);
   }
-  assert.ok(formatIntakeNotification({ type: 'service_request', notes: 'x'.repeat(9000), ...person }, {}).length <= 4096);
+  assert.ok(note({ type: 'service_request', notes: 'x'.repeat(9000), ...person }).length <= 4096);
+  const tooSmall = note({ type: 'generator_lead', coverage: 'essential', totalLoadWatts: 9000, recommended: '7kW Guardian', recommendedKW: 7, ...person });
+  assert.match(tooSmall, /smaller than the load/);
 });

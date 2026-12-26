@@ -6,12 +6,28 @@
  * operator, because operators get tools that can run commands on the host.
  */
 
+import { looksLikeEmergency, SAFETY_FIRST } from './emergency.js';
+import { OFFICE_PHONE } from './office.js';
 import { normalizeWhatsAppGroupIds as normalizeIdList } from './channels/whatsapp-policy.js';
 
 export { normalizeIdList };
 
 function audienceFor(chatId, operatorChatIds) {
   return normalizeIdList(operatorChatIds).includes(String(chatId)) ? 'operator' : 'customer';
+}
+
+export function isOperatorChat(chatId, operatorChatIds) {
+  return audienceFor(chatId, operatorChatIds) === 'operator';
+}
+
+/**
+ * Danger first: the warning goes out before the assistant is asked anything, so it
+ * arrives even when the assistant is slow or down. Staff are alerted alongside.
+ */
+async function warnIfUrgent(audience, text, reply, alertStaff) {
+  if (audience !== 'customer' || !looksLikeEmergency(text)) return;
+  void alertStaff?.();
+  await reply?.(SAFETY_FIRST);
 }
 
 // Customers get their own session name so an operator's earlier notes in the
@@ -23,11 +39,15 @@ function sessionFor(channel, audience, chatId, person) {
 }
 
 /** The Telegram adapter sends whatever this returns, so it must not reply itself. */
-export function createTelegramMessageHandler(handleMessage, config = {}) {
+export function createTelegramMessageHandler(handleMessage, config = {}, { passToStaff } = {}) {
   return async (message) => {
     const audience = audienceFor(message.chatId, config.operatorChatIds);
     // In a private chat Telegram uses the same number for the chat and the person.
     const person = message.userId === message.chatId ? '' : message.userId;
+    await warnIfUrgent(audience, message.text, message.reply, passToStaff && (() => passToStaff({
+      channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what: 'emergency words',
+      name: message.fromName, username: message.username, text: message.text
+    })));
     return handleMessage(sessionFor('telegram', audience, message.chatId, person), message.text, {
       source: 'telegram',
       channel: 'telegram',
@@ -40,9 +60,22 @@ export function createTelegramMessageHandler(handleMessage, config = {}) {
 }
 
 /** The WhatsApp channel ignores the return value, so this one does the reply. */
-export function createWhatsAppMessageHandler(handleMessage, config = {}) {
+export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler } = {}) {
   return async (message) => {
     const audience = audienceFor(message.chatId, config.operatorChatIds);
+    const forStaff = {
+      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || 'emergency words',
+      name: message.fromName, phone: message.from, text: message.body, location: message.location
+    };
+    // An operator's caption still goes to the assistant.
+    if (message.mediaKind && !(audience === 'operator' && message.body)) {
+      const answer = mediaHandler
+        ? await mediaHandler(forStaff)
+        : `We could not get your ${message.mediaKind} to our staff. Please call us at ${OFFICE_PHONE}.`;
+      if (answer && message.reply) await message.reply(answer);
+      return answer;
+    }
+    await warnIfUrgent(audience, message.body, message.reply, passToStaff && (() => passToStaff(forStaff)));
     let response;
     try {
       const person = message.isGroup ? message.from : '';
@@ -56,7 +89,7 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}) {
       });
     } catch (error) {
       if (message.reply) {
-        await message.reply('Sorry, we could not answer just now. Please call us at (720) 955-0284.');
+        await message.reply(`Sorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`);
       }
       throw error;
     }

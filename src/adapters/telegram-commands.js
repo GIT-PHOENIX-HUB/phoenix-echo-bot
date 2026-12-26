@@ -1,3 +1,5 @@
+import { OFFICE_PHONE } from '../office.js';
+
 const COMMANDS = new Set([
   '/start',
   '/service',
@@ -28,13 +30,13 @@ function commandPayload(command, firstName, miniAppUrl) {
     }
   });
   const unavailable = {
-    text: 'The Phoenix Electric Mini App is temporarily unavailable. Please try again later.',
+    text: `The Phoenix Electric Mini App is temporarily unavailable. Please call us at ${OFFICE_PHONE}.`,
     options: {}
   };
 
   if (command === '/terms') {
     return {
-      text: 'Phoenix Electric estimates are subject to on-site evaluation. For help, call (720) 955-0284.',
+      text: `Phoenix Electric estimates are subject to on-site evaluation. For help, call ${OFFICE_PHONE}.`,
       options: {}
     };
   }
@@ -61,7 +63,7 @@ function commandPayload(command, firstName, miniAppUrl) {
   }
   if (command === '/help' || command === '/support') {
     return {
-      text: 'Commands: /service, /generator, /maintenance, /terms. For urgent help call (720) 955-0284.',
+      text: `Commands: /service, /generator, /maintenance, /terms. In danger? Leave the area and call 911 first. For urgent help call ${OFFICE_PHONE}.`,
       options: {}
     };
   }
