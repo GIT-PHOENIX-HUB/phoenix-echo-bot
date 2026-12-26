@@ -422,7 +422,9 @@ describe('through the running gateway', () => {
     const dir = join(gateway.workspace, '.phoenix-sessions');
     const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && entry.name.includes(String(user)));
     assert.ok(files.length > 0, 'the conversation is on disk');
-    for (const { parentPath, name } of files) assert.ok(!(await readFile(join(parentPath, name), 'utf8')).includes('911'), name);
+    // The saved times are left out: a time ending in .911Z is not the 911 line.
+    const withoutTimes = (saved) => saved.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '');
+    for (const { parentPath, name } of files) assert.ok(!withoutTimes(await readFile(join(parentPath, name), 'utf8')).includes('911'), name);
     await pause(200);
     assert.deepEqual(staffNotes(), []);
   });

@@ -412,8 +412,8 @@ describe('through the running gateway', () => {
     const { status, body } = await appChat(705, 'there is a downed line in my yard');
     assert.equal(status, 200);
     assert.match(body.data.response, /call 911 first/);
-    await telegram.waitForSent(1);
-    assert.match(repliesTo(99)[0], /POSSIBLE EMERGENCY/);
+    // An ordinary note from an earlier message may still be on its way, so look for this one.
+    await until(() => repliesTo(99).some((note) => /POSSIBLE EMERGENCY[\s\S]*downed line/.test(note)));
   });
 });
 
