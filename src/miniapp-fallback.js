@@ -38,7 +38,9 @@ export async function takeTelegramMiniAppFallback(ledger, message) {
     key: ledger.key(`keyboard:${customerId}`, submissionId),
     content: [normalized, request],
     request,
-    source: `telegram keyboard, chat ${chatId}`
+    source: `telegram keyboard, chat ${chatId}`,
+    person: `telegram ${customerId}`,
+    origin: ledger.key(`message:Telegram:${chatId}`, message?.uid || submissionId)
   });
   return { ...outcome, type: normalized.type, emergency, danger };
 }

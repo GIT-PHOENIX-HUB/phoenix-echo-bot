@@ -429,6 +429,8 @@ export function registerMiniAppRoutes(app, deps = {}) {
     // Without an ID, the same person sending the same details again within a day is a retry.
     const request = completeRequest(data);
     const key = ledger.key(req.telegramUser?.id || 'gateway', submissionId || `same details ${JSON.stringify([normalized, request])}`);
+    // The signed-in account. A caller with the staff token sends for many people, so each of those counts for itself.
+    const person = req.telegramUser?.id ? `telegram ${req.telegramUser.id}` : `gateway ${key}`;
     const initData = req.get('X-Telegram-Init-Data') || '';
     const offer = async () => {
       try {
@@ -447,7 +449,7 @@ export function registerMiniAppRoutes(app, deps = {}) {
 
     let outcome;
     try {
-      outcome = await ledger.take({ key, content: [normalized, request], request, source: 'mini app' }, offer);
+      outcome = await ledger.take({ key, content: [normalized, request], request, source: 'mini app', person }, offer);
     } catch (error) {
       if (req.aborted || res.destroyed) return undefined;
       if (error instanceof DuplicateMismatchError) return refuse(req, res, 409, error.message);
@@ -485,7 +487,7 @@ export function registerMiniAppRoutes(app, deps = {}) {
     // Every tap on Try Again is a new request. The same words from one person within the hour are one message.
     const sameWords = () => createHash('sha256').update(`${Math.floor((deps.now || Date.now)() / HOUR_MS)}\n${message}`).digest('hex').slice(0, 32);
     const forStaff = {
-      channel: 'Mini app chat', chatId: person, origin: requestId, text: message,
+      channel: 'Mini app chat', chatId: person, person: `telegram ${person}`, origin: requestId, text: message,
       name: req.telegramUser?.name, username: req.telegramUser?.username
     };
     const alertStaff = (what) => passToStaff?.({ ...forStaff, messageId: what === NOT_ANSWERED ? sameWords() : requestId, what });

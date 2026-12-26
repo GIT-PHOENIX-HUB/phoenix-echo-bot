@@ -125,13 +125,13 @@ export class OpenMessages {
    * - `close()`: nothing more happens with it now. Without `finish` it is still open.
    */
   begin(message) {
-    const { channel, chatId, messageId, uid, origin, name, username, phone, text, fileId, media } = message;
+    const { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId, media } = message;
     const key = this.keyOf(message);
     this.underWay.set(key, (this.underWay.get(key) || 0) + 1);
     const earlier = within(READ_WAIT_MS, this.read()).then(() => this.before.get(key));
     const line = {
       event: 'open', key, ts: new Date(this.now()).toISOString(),
-      message: { channel, chatId, messageId, uid, origin, name, username, phone, text, fileId: fileId || undefined, media }
+      message: { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId: fileId || undefined, media }
     };
     const written = earlier.then((state) => (state ? true : this.append(line)));
     let closed = false;

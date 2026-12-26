@@ -10,6 +10,8 @@ export { NOT_ANSWERED, POSSIBLE_DANGER, UNFINISHED, UNHEARD } from './emergency.
 
 export const DANGER_WORDS = 'emergency words';
 export const PAST_LIMIT = 'message past the limit';
+// On a staff copy: neither the answer nor a "Sorry" could be sent, so the person heard nothing.
+export const UNSENT = 'message we could not send an answer to';
 
 /**
  * Is the customer's own message copied after the note? Not the recordings gathered with
@@ -26,18 +28,23 @@ const LINE_GROUPS = { [NOT_ANSWERED]: 'not answered, a line each', [UNFINISHED]:
  * - cost: how many Telegram messages it takes. A file is copied after its note.
  * - group: alerts with the same group can share one note. `burst` go at once each
  *   minute, then one note per `gap` (a part of a minute) holds what came in between.
- * - person: when a note cannot hold everything, each person gets a place in turn.
+ * - person: people take turns. This is the account someone is signed in with or writes from, for every way they
+ *   can reach us together, and never something they typed.
+ * - turn: danger takes turns too. `burst` go at once for each person, then one per `gap`, each in its own note.
+ *   Only the words of one person's danger messages are gathered, as before. Nothing is dropped.
  * What is marked "please look" is never in one group with what is not, so it waits for no one else's note.
+ *
+ * @param {object} request what was saved
+ * @param {string} [account] whose it is, saved beside it. Without it a chat counts as one person.
  */
-export function alertRules(request) {
-  const from = `${request?.channel} ${request?.chatId}`;
+export function alertRules(request, account) {
+  const person = account || (request?.chatId ? `${request.channel} ${request.chatId}` : undefined);
   const level = noteDanger(request);
   const rules = {
     danger: level === 'certain',
     look: level === 'possible',
     cost: copiesFile(request) ? 2 : 1,
-    // A form from the app has no chat, so its phone number tells people apart.
-    person: request?.chatId ? from : `form ${request?.phone}`,
+    person,
     size: String(request?.text || '').length + 150
   };
   // Past the hourly number of notes for one chat, or in an outage of the assistant: saved in full, and only a line of it is sent.
@@ -46,7 +53,11 @@ export function alertRules(request) {
     const group = `${LINE_GROUPS[request.what] || 'saved, a line each'}${look ? ', please look' : ''}`;
     return { ...rules, danger: false, look, group, burst: 1, gap: 1, size: summaryLine(request, 'PE-00000000').length + 1 };
   }
-  if (request?.what === DANGER_WORDS) return { ...rules, danger: true, look: false, group: `danger ${from}`, burst: 3, gap: 1 / 4 };
-  if (request?.what === PAST_LIMIT) return { ...rules, group: rules.danger ? `danger ${from}` : `past the limit${rules.look ? ', please look' : ''}`, burst: rules.danger ? 3 : 1, gap: rules.danger ? 1 / 4 : 1 };
+  if (rules.danger || request?.what === DANGER_WORDS) {
+    const turn = person && `danger ${person}`;
+    const words = request.what === DANGER_WORDS || request.what === PAST_LIMIT;
+    return { ...rules, danger: true, look: false, turn, group: words ? turn : undefined, burst: 3, gap: 1 / 4 };
+  }
+  if (request?.what === PAST_LIMIT) return { ...rules, group: `past the limit${rules.look ? ', please look' : ''}`, burst: 1, gap: 1 };
   return rules;
 }

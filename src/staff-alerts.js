@@ -8,6 +8,7 @@
  * After danger come the notes marked "please look", then the rest. Each of those two kinds
  * leaves some of every minute to the other, so neither can hold the other back. Within a kind
  * people take turns, so one chat that sends a lot does not hold back another customer.
+ * Danger takes turns between people as well: see `turn` in alert-rules.js.
  * Logs carry the reference number only, never customer details.
  */
 
@@ -21,7 +22,8 @@ const RETRY_MS = [500, 1500, 5000, 30_000, 120_000, 600_000];
 // Danger does not wait that long for an answer. A second copy is better than a late one.
 const DANGER_TIMEOUT_MS = 10_000;
 const DANGER_RETRY_MS = [500, 1000, 2000, 3000, ...Array(24).fill(5000), 30_000];
-const ALERTS_PER_MINUTE = 14;
+const ALERTS_PER_MINUTE = 12;
+const SAME_NOTE_MS = 1000;
 const NOTE_SIZE = 3500; // Telegram takes 4096 characters
 // How many of a minute's messages "please look" notes always leave for ordinary ones, and the other way round.
 const mostOfOneKind = (limit) => Math.max(1, limit - Math.max(1, Math.floor(limit / 4)));
@@ -39,6 +41,16 @@ function inTurn(entries) {
     .map(({ entry }) => entry);
 }
 
+/** The Telegram messages these took, or may have taken: { at, look }. Alerts that shared a note took one for it. */
+function messagesOf(alerts) {
+  const noteAt = new Map();
+  return alerts.flatMap(({ at, alert: { group, look, cost = 1 } }) => {
+    const shared = group && Math.abs(at - noteAt.get(group)) < SAME_NOTE_MS;
+    if (group) noteAt.set(group, at);
+    return Array(shared ? cost - 1 : cost).fill({ at, look });
+  });
+}
+
 export class StaffAlerts {
   /**
    * @param {object} options
@@ -54,7 +66,7 @@ export class StaffAlerts {
     Object.assign(this, { send, problem, chatProblem, perMinute, retryMs, dangerRetryMs, waitMs, sendTimeoutMs, dangerTimeoutMs, minuteMs });
     this.waiting = new Map();
     this.sentAt = []; // each Telegram message of the last minute: { at, look }
-    this.groups = new Map(); // group -> when its last notes were started
+    this.turns = new Map(); // turn or group -> when its last notes were started
     this.pausedUntil = 0; // Telegram said to slow down. Danger does not wait for this.
     this.timer = null;
     this.lastError = null;
@@ -77,8 +89,22 @@ export class StaffAlerts {
     }
   }
 
-  /** Queue what an earlier run could not deliver. */
-  restore(alerts) {
+  /**
+   * Queue what an earlier run could not deliver.
+   * Telegram still counts what that run sent in its last minute, so this one does too. Otherwise the ordinary
+   * notes found first would fill the group, and danger would wait. After a crash nobody knows which of
+   * `alerts` went out, so when the earlier run was busy until just now they all count as sent.
+   * @param {object[]} alerts
+   * @param {object} [earlier]
+   * @param {Array<{alert: object, at: number}>} [earlier.sent] what staff got lately
+   * @param {number} [earlier.lastAt] when the earlier run last wrote anything down
+   */
+  restore(alerts, { sent = [], lastAt = 0 } = {}) {
+    const now = Date.now();
+    const lately = sent.map(({ alert, at }) => ({ alert, at: Math.min(at, now) })).filter(({ at }) => now - at < this.minuteMs);
+    const maybe = now - lastAt < 2 * this.minuteMs ? alerts.map((alert) => ({ alert, at: now })) : [];
+    this.sentAt = [...this.sentAt, ...messagesOf(lately), ...messagesOf(maybe)].sort((a, b) => a.at - b.at);
+    for (const { alert, at } of lately) if (alert.danger) this.takeTurn(alert, at);
     for (const alert of alerts) this.enqueue(alert);
     this.pump();
   }
@@ -86,6 +112,8 @@ export class StaffAlerts {
   /** What was in the way may be gone, so nothing waits for its next try. */
   retryNow() {
     for (const entry of this.waiting.values()) entry.readyAt = 0;
+    // Those never reached Telegram.
+    this.sentAt = this.sentAt.filter(({ blocked }) => !blocked);
     this.pump();
   }
 
@@ -105,13 +133,13 @@ export class StaffAlerts {
     clearTimeout(this.timer);
     const now = Date.now();
     this.sentAt = this.sentAt.filter(({ at }) => now - at < this.minuteMs);
-    for (const [group, times] of this.groups) {
-      if (now - times.at(-1) >= this.minuteMs) this.groups.delete(group);
+    for (const [turn, times] of this.turns) {
+      if (times.every(({ at }) => now - at >= this.minuteMs)) this.turns.delete(turn);
     }
     let next = Infinity;
     const start = (entry) => {
       if (entry.sending) return true;
-      const at = Math.max(entry.readyAt, this.groupOpensAt(entry.alert, now));
+      const at = Math.max(entry.readyAt, this.turnOpensAt(entry.alert, now));
       if (at > now) {
         next = Math.min(next, at);
         return false;
@@ -123,9 +151,10 @@ export class StaffAlerts {
     const entries = [...this.waiting.values()];
     let holding = false;
     for (const entry of entries.filter(({ alert }) => alert.danger)) {
+      const itsTurn = this.turnOpensAt(entry.alert, now) <= now;
       const started = start(entry);
-      // Others wait while danger is on its way, but not forever for one that can never arrive.
-      if ((started || entry.attempts > 0) && entry.attempts < this.dangerRetryMs.length) holding = true;
+      // Others wait while danger is on its way, but not for one that waits for its turn, and not forever for one that can never arrive.
+      if ((started || (entry.attempts > 0 && itsTurn)) && entry.attempts < this.dangerRetryMs.length) holding = true;
     }
     if (!holding) {
       const others = entries.filter(({ alert, sending }) => !alert.danger && !sending);
@@ -162,9 +191,21 @@ export class StaffAlerts {
     return this.sentAt.filter((one) => Boolean(one.look) === Boolean(look));
   }
 
-  groupOpensAt({ group, burst, gap }, now) {
-    const times = (this.groups.get(group) || []).filter((at) => now - at < this.minuteMs);
-    return !group || times.length < burst ? 0 : times.at(-1) + gap * this.minuteMs;
+  /** When a person or a group may send again. A person's share of danger alerts is a quarter of the setting when that is more than `burst`. */
+  turnOpensAt({ turn, group, danger, burst, gap }, now) {
+    const times = (this.turns.get(turn || group) || []).filter(({ at }) => now - at < this.minuteMs);
+    const atOnce = danger ? Math.max(burst, Math.floor(this.perMinute() / 4)) : burst;
+    return times.length < atOnce || times.length === 0 ? 0 : Math.max(...times.map(({ at }) => at)) + gap * this.minuteMs;
+  }
+
+  /** Returns what was taken, to give back when nothing arrived. */
+  takeTurn({ turn, group, danger, cost = 1, gap }, now) {
+    const key = turn || group;
+    if (!key) return [];
+    // A danger alert with a file is two messages, so it takes two turns: this one and the next.
+    const taken = Array.from({ length: danger ? cost : 1 }, (_, n) => ({ at: now + n * gap * this.minuteMs }));
+    this.turns.set(key, [...(this.turns.get(key) || []).filter(({ at }) => now - at < this.minuteMs), ...taken]);
+    return taken;
   }
 
   /**
@@ -195,20 +236,26 @@ export class StaffAlerts {
     for (const entry of batch) entry.sending = true;
     // One note for the batch, and one more Telegram message for every file in it.
     const cost = (alert.cost || 1) + batch.slice(1).reduce((sum, entry) => sum + Math.max(0, (entry.alert.cost || 1) - 1), 0);
-    for (let part = 0; part < cost; part += 1) this.sentAt.push({ at: now, look: alert.look });
-    if (alert.group) this.groups.set(alert.group, [...(this.groups.get(alert.group) || []), now]);
+    const problem = this.problem();
+    for (let part = 0; part < cost; part += 1) this.sentAt.push({ at: now, look: alert.look, blocked: Boolean(problem) });
+    const taken = this.takeTurn(alert, now);
     let timer;
+    let late = false;
     try {
-      const problem = this.problem();
       if (problem) throw new Error(problem);
       // If a slow send succeeds after the timeout it still counts, so it is not repeated.
       const sent = Promise.resolve(this.send(alert, batch.slice(1).map((entry) => entry.alert)))
         .then(() => Promise.all(batch.map((entry) => this.complete(entry))));
       const tooLong = new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('Staff alert timed out')), alert.danger ? this.dangerTimeoutMs : this.sendTimeoutMs);
+        timer = setTimeout(() => {
+          late = true;
+          reject(new Error('Staff alert timed out'));
+        }, alert.danger ? this.dangerTimeoutMs : this.sendTimeoutMs);
       });
       await Promise.race([sent, tooLong]);
     } catch (error) {
+      // Nothing arrived, so this try does not use up the turn. A late one may still arrive.
+      if (!late) this.giveBack(alert, taken);
       this.failed(batch, error);
     } finally {
       clearTimeout(timer);
@@ -217,11 +264,14 @@ export class StaffAlerts {
     }
   }
 
+  giveBack({ turn, group }, taken) {
+    const key = turn || group;
+    if (this.turns.has(key)) this.turns.set(key, this.turns.get(key).filter((one) => !taken.includes(one)));
+  }
+
   failed(batch, error) {
     const [{ alert }] = batch;
     this.lastError = String(error.message).slice(0, 200);
-    // Nothing arrived, so this try does not use up the group's turn.
-    if (alert.group) this.groups.delete(alert.group);
     const slowDown = Number(error.response?.body?.parameters?.retry_after);
     if (slowDown > 0) this.pausedUntil = Date.now() + slowDown * 1000;
     const waits = alert.danger ? this.dangerRetryMs : this.retryMs;

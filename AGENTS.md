@@ -43,7 +43,7 @@ It talks to real customers, and its operator assistant can run commands on the h
   This holds for the per-minute limits too. A message past the hourly number of staff notes is always saved, and staff get a line of it.
 - Nothing slow runs before sign-in. The danger check there reads only the first part of the message (`dangerInAppChat` in `src/index.js`).
 - Every customer path to the AI goes through `CustomerLimits` (`src/customer-limits.js`). Danger words are answered and sent to
-  staff before it is asked, and no limit may hold them back. Danger alerts go ahead of all others, then "please look" notes, then the rest. Staff are never limited.
+  staff before it is asked, and no limit may hold them back. Danger alerts go ahead of all others and take turns between people, by account (`person`, never something typed), then "please look" notes, then the rest. Staff are never limited.
 - Only a tool call continues the agent loop. Every other finish ends it (`src/finish-text.js`).
 - Customer names, numbers, addresses and messages never go in a log.
 - Never write the name of a Telegram bot in this repo. It is a required setting (`PHOENIX_TELEGRAM_BOT_USERNAME`), and Telegram stays off until the token belongs to it.

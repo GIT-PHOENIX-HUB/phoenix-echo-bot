@@ -15,7 +15,8 @@ import { OFFICE_PHONE } from './office.js';
 
 const logger = getDefaultLogger();
 const HOUR_MS = 60 * 60 * 1000;
-const TEXT_MAX = 2000;
+/** How much of one message staff get, and how much of it is saved with the note. */
+export const TEXT_MAX = 2000;
 // How many recordings an hour one chat can send staff in full, counted apart from its other notes.
 const RECORDINGS_IN_FULL = 10;
 // In an outage of the assistant, how many unanswered messages an hour go in full, from everyone together.
@@ -40,6 +41,7 @@ function textForStaff(value) {
 
 /**
  * `message.uid` is what makes a message the same one, when its number alone does not. See `uidOf` in telegram-adapter.js.
+ * `message.person` is the account that wrote it, for turns: see alert-rules.js. `message.unlessNoted`: only when staff have no note of this message yet.
  * Returns `passToStaff(message)`, which resolves { ok, safe, reference }. `safe`: staff have it, or it is saved until they do. One chat can
  * raise `limit` full notes an hour, so a stranger cannot bury real requests. Past that,
  * every message is still saved in full, and staff get one line of it in a note that
@@ -67,6 +69,9 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
     const { channel, chatId, messageId, uid = messageId } = message;
     if (String(chatId) === staffChatId()) return { ok: false };
     try {
+      // The message itself, whatever the note about it is called: see open-messages.js.
+      const origin = ledger.key(`message:${channel}:${chatId}`, message.origin ?? uid);
+      if (message.unlessNoted && await ledger.hasNoteOf(origin)) return { ok: false, safe: true };
       // Not answered, or cut short by a stop: the same thing to staff, so one copy.
       const outageWhat = message.what === UNFINISHED ? NOT_ANSWERED : message.what;
       const key = ledger.key(`message:${channel}:${chatId}:${outageWhat}`, uid);
@@ -93,9 +98,7 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
       if (last && message.what === PAST_LIMIT) request.lastCopied = true;
       if (over) request.summaryOnly = true;
       const take = (as) => ledger.take({
-        key: as, content, request, source: channel, receivedAt: message.receivedAt,
-        // The message itself, whatever the note about it is called: see open-messages.js.
-        origin: ledger.key(`message:${channel}:${chatId}`, message.origin ?? uid)
+        key: as, content, request, source: channel, receivedAt: message.receivedAt, person: message.person, origin
       });
       // One number for two different messages must never cost staff the second one.
       const outcome = await take(key).catch((error) => {

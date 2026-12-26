@@ -6,7 +6,7 @@
  * operator, because operators get tools that can run commands on the host.
  */
 
-import { DANGER_WORDS, NOT_ANSWERED, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
+import { DANGER_WORDS, NOT_ANSWERED, PAST_LIMIT, POSSIBLE_DANGER, UNSENT } from './alert-rules.js';
 import { DANGER_LINE, dangerLevelOfAll, warningFor } from './emergency.js';
 import { askAssistant } from './customer-answer.js';
 import { customerWord } from './customer-messages.js';
@@ -78,7 +78,7 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
     // In a private chat Telegram uses the same number for the chat and the person.
     const person = message.userId === message.chatId ? '' : message.userId;
     const alertStaff = (what) => passToStaff?.({
-      channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, uid: message.uid, what,
+      channel: 'Telegram', chatId: message.chatId, person: `telegram ${message.userId || message.chatId}`, messageId: message.messageId, uid: message.uid, what,
       name: message.fromName, username: message.username, text: message.text, fileId: what === NOT_ANSWERED ? message.fileId : null
     });
     const danger = await warnOfDanger(audience, message.text, message.reply, alertStaff);
@@ -125,7 +125,7 @@ export function createTeamsMessageHandler(handleMessage, { passToStaff } = {}) {
       const level = dangerLevelOfAll(message.text);
       if (level !== 'none') {
         void passToStaff?.({
-          channel: 'Teams', chatId: message.conversationId, messageId: message.messageId, what: STAFF_NOTE[level],
+          channel: 'Teams', chatId: message.conversationId, person: message.fromId && `teams ${message.fromId}`, messageId: message.messageId, what: STAFF_NOTE[level],
           name: message.fromName, text: message.text
         });
       }
@@ -136,12 +136,14 @@ export function createTeamsMessageHandler(handleMessage, { passToStaff } = {}) {
   };
 }
 
+const whatsAppPerson = (message) => `whatsapp ${message.from || message.chatId}`;
+
 /** The WhatsApp channel ignores the return value, so this one does the reply. */
 export function createWhatsAppMessageHandler(handleMessage, config = {}, { passToStaff, mediaHandler, limits, openMessages } = {}) {
   const handle = async (message, track) => {
     const audience = audienceFor(message.chatId, operatorsIn(config));
     const forStaff = {
-      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || PAST_LIMIT,
+      channel: 'WhatsApp', chatId: message.chatId, person: whatsAppPerson(message), messageId: message.id, what: message.mediaKind || PAST_LIMIT,
       name: message.fromName, phone: message.from, text: message.body, location: message.location, whatsappType: message.unknownType
     };
     // An operator's caption still goes to the assistant.
@@ -197,9 +199,10 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
     const isStaff = isOperatorPerson([message.chatId, message.from, `${message.from}@c.us`], config);
     // Photos and the like go to staff at once and never to the assistant.
     if (!openMessages || isStaff || message.mediaKind) return handle(message, null);
-    const track = openMessages.begin({
-      channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, name: message.fromName, phone: message.from, text: message.body
-    });
+    const written = {
+      channel: 'WhatsApp', chatId: message.chatId, person: whatsAppPerson(message), messageId: message.id, name: message.fromName, phone: message.from, text: message.body
+    };
+    const track = openMessages.begin(written);
     try {
       const earlier = await track.earlier;
       if (earlier === 'finished') return null;
@@ -214,6 +217,8 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
       return answer;
     } catch (error) {
       if (error.answered) await track.failed(error);
+      // The person heard nothing. It stays open, so they still do if it comes again after a restart.
+      else await passToStaff?.({ ...written, what: UNSENT, unlessNoted: true });
       throw error;
     } finally {
       track.close();

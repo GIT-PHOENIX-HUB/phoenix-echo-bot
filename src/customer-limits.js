@@ -28,7 +28,7 @@ export const LIMIT_NOTICE = 'Sorry, I cannot answer more messages right now. '
 /** Every later message past a limit. Short, but never silence: the person may be in danger. */
 export const REPEAT_NOTICE = `${DANGER_LINE}\n\n${OFFICE_PHONE}`;
 
-const tooLongNotice = (max) => `Sorry, that message is too long for me. Please send it again in ${max} characters or fewer, `
+export const tooLongNotice = (max) => `Sorry, that message is too long for me. Please send it again in ${max} characters or fewer, `
   + `or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`;
 
 const STAFF = Object.freeze({ allow: true, notice: null });

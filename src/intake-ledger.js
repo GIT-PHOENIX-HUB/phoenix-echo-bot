@@ -15,6 +15,7 @@ import { alertRules } from './alert-rules.js';
 import { getDefaultLogger } from './logger.js';
 
 const logger = getDefaultLogger();
+const LATELY_MS = 2 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REFERENCE_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // nothing that reads like another
 
@@ -58,12 +59,22 @@ export class IntakeLedger {
     return this.running.has(key) || this.records.has(key);
   }
 
+  /** Is there a note for staff about this message already, whatever it is called? */
+  async hasNoteOf(origin) {
+    await this.load();
+    return [...this.records.values()].some((record) => record.origin === origin);
+  }
+
   /** Read earlier requests, and queue alerts for the ones no person was told about. */
   async load() {
     this.loading ??= (async () => {
       const found = new Map();
       const unfinished = await this.unfinished?.();
-      for (const entry of (await this.store?.load()) || []) this.fold(found, entry);
+      let lastAt = 0;
+      for (const entry of (await this.store?.load()) || []) {
+        this.fold(found, entry);
+        lastAt = Math.max(lastAt, Date.parse(entry?.ts) || 0);
+      }
       this.earlierOrigins ??= new Set([...found.values()].map(({ origin }) => origin).filter(Boolean));
       for (const [key, record] of found) {
         if (!this.records.has(key) && !this.expired(record)) this.records.set(key, record);
@@ -76,8 +87,11 @@ export class IntakeLedger {
       }
       if (pending.length > 0) {
         logger.warn('Customer requests from an earlier run still need a staff alert', { count: pending.length });
-        this.alerts?.restore(pending.map((record) => this.alertFor(record)));
       }
+      const sent = [...found.values()]
+        .filter(({ alertedAt }) => this.now() - alertedAt < LATELY_MS)
+        .map((record) => ({ alert: this.alertFor(record), at: record.alertedAt }));
+      if (pending.length > 0 || sent.length > 0) this.alerts?.restore(pending.map((record) => this.alertFor(record)), { sent, lastAt });
     })().catch((error) => {
       // Keep taking requests: refusing every customer is worse than a small chance
       // of a repeat right after a restart.
@@ -99,6 +113,7 @@ export class IntakeLedger {
       Object.assign(record, { runtime: entry.runtime, receipt: entry.receipt, alertWanted: entry.alertWanted });
     } else if (entry.event === 'alerted') {
       record.alerted = true;
+      record.alertedAt = Date.parse(entry.ts);
     }
   }
 
@@ -125,10 +140,11 @@ export class IntakeLedger {
   /**
    * Take one request. `offer(record)` hands it to the runtime and returns
    * { runtime, receipt }; leave it out for requests that only staff can handle.
+   * `person` is the account it came from, never something typed: see alert-rules.js.
    * `origin` is the customer message it is about, and `receivedAt` when that came, if not now.
    * Resolves { accepted, saved, alerted, reference, receipt, duplicate }.
    */
-  async take({ key, content, request, source, origin, receivedAt }, offer = null) {
+  async take({ key, content, request, source, person, origin, receivedAt }, offer = null) {
     await this.load();
     const fingerprint = sha(JSON.stringify(content ?? request));
     const running = this.running.get(key);
@@ -147,6 +163,7 @@ export class IntakeLedger {
       reference: referenceFor(key, fingerprint),
       receivedAt: receivedAt || new Date(this.now()).toISOString(),
       source,
+      person,
       origin,
       request,
       runtime: offer ? 'uncertain' : 'none',
@@ -169,9 +186,9 @@ export class IntakeLedger {
     delete record.fresh;
     this.remember(record);
     if (!record.saved && !record.alerted && record.runtime !== 'accepted') {
-      const { key, fingerprint, reference, receivedAt, source, origin, request } = record;
+      const { key, fingerprint, reference, receivedAt, source, person, origin, request } = record;
       record.saved = await this.write({
-        event: 'request', key, fingerprint, reference, receivedAt, source, origin, request,
+        event: 'request', key, fingerprint, reference, receivedAt, source, person, origin, request,
         runtime: offer ? 'uncertain' : 'none'
       });
       // A line says the rest is saved. When it is not, staff get all of it.
@@ -205,7 +222,7 @@ export class IntakeLedger {
 
   alertFor(record) {
     return {
-      ...alertRules(record.request),
+      ...alertRules(record.request, record.person),
       id: record.key,
       reference: record.reference,
       since: record.receivedAt,

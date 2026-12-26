@@ -93,9 +93,14 @@ the same person there is counted separately; only the ceiling for everyone spans
 - Then the notes marked "PLEASE LOOK", then all others. Each of these two kinds leaves about a quarter of every minute to the
   other, so a pile of one never stops the other.
 - Within each kind people take turns. A chat that sends a lot waits for itself: another customer's note goes in the next free place, about a minute at most.
-- Other alerts use at most 14 Telegram messages a minute (`channels.miniApp.staffAlertsPerMinute`, env
+- Other alerts use at most 12 Telegram messages a minute (`channels.miniApp.staffAlertsPerMinute`, env
   `PHOENIX_STAFF_ALERTS_PER_MINUTE`), because Telegram takes about 20 into one group. A pile of photos arrives later, never lost.
-- Many danger messages from one person: three a minute go at once, the rest are gathered into a note every 15 seconds.
+- Danger alerts take turns between people. For each person three go at once (a quarter of the
+  number above when that is more), then one every 15 seconds, so another person's alert
+  does not wait. All ways count together (words, app form, photo), by the account and never by what is typed. A file counts as a second
+  alert. The words of one person's messages are gathered into those notes. Forms and photos each keep their own. Nothing is dropped.
+- After a restart the bot counts what staff got in the last minute. After a crash it also counts what may have gone out. So after a crash
+  in a busy minute the ordinary notes wait up to a minute, and danger does not. After any other start nothing waits.
 
 ## When the bot stops or crashes
 - Each customer message is written to `<workspace>/.phoenix-intake/open-messages.jsonl` before the AI is asked, and crossed off
@@ -104,6 +109,7 @@ the same person there is counted separately; only the ceiling for everyone spans
   911 line and the office number, and staff get the message. Give the bot 15 seconds to stop before it is killed.
 - At the next start staff get every message that was cut short, once: "The customer may have had no answer". A message staff
   already had a note about is not sent again. The AI is not asked about old messages.
+- When neither the answer nor the "Sorry" can be sent to a customer, staff get the message at once, without a restart.
 - Nothing is sent while the bot is off. Staff hear of a crash when it starts again.
 
 ## Danger words

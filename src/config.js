@@ -58,7 +58,7 @@ const DEFAULT_CONFIG = {
       allowedOrigin: '',
       notifyChatId: '',
       // Telegram takes about 20 a minute into one group. The rest is kept free for danger.
-      staffAlertsPerMinute: 14,
+      staffAlertsPerMinute: 12,
       // Questions one signed-in person may send through the app in a minute.
       chatPerMinute: 30
     }

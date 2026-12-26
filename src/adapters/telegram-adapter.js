@@ -7,6 +7,9 @@
 
 import { createHash, randomUUID } from 'crypto';
 import TelegramBot from 'node-telegram-bot-api';
+import { UNSENT } from '../alert-rules.js';
+import { tooLongNotice } from '../customer-limits.js';
+import { TEXT_MAX } from '../customer-messages.js';
 import { getDefaultLogger } from '../logger.js';
 import { DANGER_LINE, SAFETY_FIRST, dangerLevelOfAll, warningFor } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
@@ -77,6 +80,7 @@ export function describeTelegramMedia(msg) {
   return {
     channel: 'Telegram',
     chatId: String(msg.chat.id),
+    person: `telegram ${msg.from?.id || msg.chat.id}`,
     messageId: String(msg.message_id || `${msg.date || Date.now()}`),
     albumId: msg.media_group_id || null,
     what: MEDIA_KINDS[type] || 'message',
@@ -224,8 +228,9 @@ export class TelegramAdapter {
     logger.warn('Telegram update without a chat');
     const text = [received?.text, received?.caption].filter((part) => typeof part === 'string').join('\n');
     if (!text.trim()) return;
+    const uid = uidOf(received, this.config.botToken);
     await this.passToStaff?.({
-      channel: 'Telegram', chatId: 'not given', messageId: String(received.message_id || ''), uid: uidOf(received, this.config.botToken),
+      channel: 'Telegram', chatId: 'not given', person: `unknown ${uid}`, messageId: String(received.message_id || ''), uid,
       what: 'message without a chat, so the bot could not answer it', text
     });
   }
@@ -265,7 +270,10 @@ export class TelegramAdapter {
         await this.bot.sendMessage(msg.chat.id, `${warning || DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
         await track?.failed(error);
         return true;
-      } catch (e) { return false; }
+      } catch (e) {
+        await this._heardNothing(msg);
+        return false;
+      }
     } finally {
       track?.close();
     }
@@ -299,20 +307,41 @@ export class TelegramAdapter {
       try {
         await this.bot.sendMessage(edited.chat.id, `${SAFETY_FIRST}\n\nSorry, that did not work. Please call us at ${OFFICE_PHONE}.`);
         return true;
-      } catch (e) { return false; }
+      } catch (e) {
+        await this._heardNothing(edited);
+        return false;
+      }
     } finally {
       track?.close();
     }
   }
 
+  /**
+   * Nothing could be sent to this person, not even the "Sorry". Staff get the message now, unless they have it already.
+   * It stays open on the disk: when Telegram brings it again, the person still gets an answer.
+   */
+  async _heardNothing(msg) {
+    if (this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) return;
+    const media = describeTelegramMedia(msg);
+    if (!media) return;
+    const { what, ...message } = media;
+    await this.passToStaff?.({
+      ...message, uid: msg.uid, what: UNSENT, unlessNoted: true,
+      media: msg.text || msg.web_app_data ? undefined : what,
+      text: msg.text || msg.web_app_data?.data || message.text
+    });
+  }
+
   /** The menu, and what was typed after the command goes to staff. */
   async _handleCommand(msg, words, track) {
     const isStaff = this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id);
+    // Staff cannot get all of it, so the person is asked to send it again, as for any message that is too long.
+    const tooLong = msg.text.trim().length > TEXT_MAX;
     // Not waited for: the menu comes at once, and staff get the words even when the menu cannot be sent.
     const passed = words && !isStaff
       ? Promise.resolve(this.passToStaff?.({
-          channel: 'Telegram', chatId: String(msg.chat.id), messageId: String(msg.message_id || ''), uid: msg.uid,
-          what: 'message typed after a menu command', name: msg.from?.first_name || '', username: msg.from?.username || '', text: msg.text
+          channel: 'Telegram', chatId: String(msg.chat.id), person: `telegram ${msg.from?.id || msg.chat.id}`, messageId: String(msg.message_id || ''), uid: msg.uid,
+          what: tooLong ? 'start of a long message typed after a menu command' : 'message typed after a menu command', name: msg.from?.first_name || '', username: msg.from?.username || '', text: msg.text
         }))
       : null;
     try {
@@ -327,7 +356,9 @@ export class TelegramAdapter {
       return;
     }
     const { ok = false, safe = false, reference } = await passed || {};
-    await this.bot.sendMessage(msg.chat.id, `${DANGER_LINE}\n\n${ok
+    // 100 fewer than fit, so there is room for the command.
+    if (tooLong) await this.bot.sendMessage(msg.chat.id, tooLongNotice(TEXT_MAX - 100));
+    else await this.bot.sendMessage(msg.chat.id, `${DANGER_LINE}\n\n${ok
       ? `We saved your message and passed it to our staff. Reference: ${reference}. Nothing is booked yet. For a faster answer, call us at ${OFFICE_PHONE}.`
       : `We could not get your message to our staff yet. Please call us at ${OFFICE_PHONE}.`}`);
     // Neither saved nor delivered: it stays open, and staff get it at the next start.
@@ -338,9 +369,9 @@ export class TelegramAdapter {
   _writeDown(msg) {
     if (!this.openMessages || this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) return null;
     const recording = msg.voice || msg.audio;
-    const { chatId, messageId, name, username, text, fileId, what } = describeTelegramMedia(msg);
+    const { chatId, person, messageId, name, username, text, fileId, what } = describeTelegramMedia(msg);
     return this.openMessages.begin({
-      channel: 'Telegram', chatId, messageId, uid: msg.uid, name, username, text: msg.text || text, fileId, media: recording ? what : undefined
+      channel: 'Telegram', chatId, person, messageId, uid: msg.uid, name, username, text: msg.text || text, fileId, media: recording ? what : undefined
     });
   }
 

@@ -91,6 +91,9 @@ Set these **before** you start the new version:
 5. For Teams, `PHOENIX_TEAMS_APP_TENANT_ID`.
 
 **Look for an old `.env` in this folder.** Earlier versions never read it. This one does, so a forgotten line in it now counts.
+**Look at `PHOENIX_WORKSPACE` first.** It names the folder with the saved customer requests and conversations. It must be the folder the bot
+uses today. With another folder there, or after copying that line from `.env.example`, the bot starts with an empty one and the saved requests
+seem gone. They are still in the old folder: put the old folder in that line and start again. If the bot never had this setting, leave the line out.
 If you use a config file as well, do not copy the whole of `.env.example`: a line there with nothing after the `=` can clear what the
 config file says. Add only the lines you need.
 

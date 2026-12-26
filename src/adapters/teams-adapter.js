@@ -76,6 +76,7 @@ export class TeamsAdapter {
               messageId: context.activity.id || '',
               text: context.activity.text || '',
               fromName: context.activity.from?.name || 'Unknown',
+              fromId: context.activity.from?.id || '',
               conversationId: context.activity.conversation?.id || '',
               reply: async (text) => {
                 await context.sendActivity(text);

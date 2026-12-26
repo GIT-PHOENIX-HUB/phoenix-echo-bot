@@ -59,7 +59,7 @@ on, and the bot must be a member of that chat. **Blank means off, and then custo
 - `channels.miniApp.enabled` / env `PHOENIX_MINIAPP_ENABLED`: default false
 - `channels.miniApp.allowedOrigin` / env `PHOENIX_MINIAPP_ALLOWED_ORIGIN`: blank means same origin only
 - `channels.miniApp.notifyChatId` / env `PHOENIX_MINIAPP_NOTIFY_CHAT_ID`: blank means off, see Staff alerts
-- `channels.miniApp.staffAlertsPerMinute` / env `PHOENIX_STAFF_ALERTS_PER_MINUTE`: default 14, see the [shared page](README.md#which-staff-alerts-go-first)
+- `channels.miniApp.staffAlertsPerMinute` / env `PHOENIX_STAFF_ALERTS_PER_MINUTE`: default 12, see the [shared page](README.md#which-staff-alerts-go-first)
 - `channels.telegram.botToken`: also needed here, to check customer signatures
 - `channels.telegram.miniAppUrl` / env `PHOENIX_TELEGRAM_MINIAPP_URL`
 

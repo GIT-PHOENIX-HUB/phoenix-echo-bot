@@ -55,6 +55,8 @@ const LOOK = { what: POSSIBLE_DANGER, text: 'El refri muerde.' };
 
 describe('who goes first in the staff chat', () => {
   test('60 voice notes from one chat and one flagged note from another: the flagged one is there at once', async () => {
+    // The first reading of the danger rules is slow on a busy computer, and is not what this measures.
+    await staffSide().pass('0', LOOK);
     const it = staffSide();
     for (let n = 0; n < 60; n += 1) void it.pass('1', { what: 'voice message', fileId: `f${n}` });
     await pause(50);
@@ -339,13 +341,21 @@ describe('a message is on disk before the AI is asked', () => {
     const incoming = (id, reply = async () => {}) => ({ id, chatId: '5@c.us', from: '17205550123', fromName: 'Sample', body: `hello ${id}`, reply });
     await handler(incoming('a'));
     assert.match(during, /hello a/);
-    await handler(incoming('b', async () => { throw new Error('page closed'); })).catch(() => {});
+    const closed = async () => { throw new Error('page closed'); };
+    await handler(incoming('b', closed)).catch(() => {});
+    await until(() => it.notes().length > 0, 'the note, without a restart');
+    assert.match(it.notes()[0], /hello b/);
+    assert.match(it.notes()[0], /17205550123/, 'staff can see who to call');
+    // Staff could not be told about this one, so they get it at the next start.
+    const unheard = createWhatsAppMessageHandler(async () => 'Yes.', {}, { passToStaff: async () => ({ ok: false }), openMessages: it.open });
+    await unheard(incoming('c', closed)).catch(() => {});
     const second = run(workspace);
     await second.open.load();
     await until(() => second.notes().length > 0, 'the note');
     await pause(100);
-    assert.equal(second.notes().length, 1);
-    assert.match(second.notes()[0], /hello b/);
+    assert.equal(it.notes().length, 1);
+    assert.equal(second.notes().length, 1, 'and not the first one again');
+    assert.match(second.notes()[0], /hello c/);
     assert.match(second.notes()[0], /17205550123/, 'staff can see who to call');
   });
 
