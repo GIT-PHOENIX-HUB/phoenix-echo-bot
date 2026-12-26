@@ -34,7 +34,12 @@ import { TelegramAdapter } from './adapters/telegram-adapter.js';
 import { createWhatsAppChannel } from './channels/whatsapp.js';
 import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { registerMiniAppRoutes } from './miniapp-routes.js';
-import { hasIndependentApiAuth } from './gateway-auth-policy.js';
+import { persistTelegramMiniAppFallback } from './miniapp-fallback.js';
+import {
+  enabledMiniAppLaunchUrl,
+  hasIndependentAuthentication,
+  validateTelegramInitData
+} from './http-auth.js';
 import { loadRunbookOverview } from './runbooks.js';
 import { getBrainBlueprint, updateBrainChecklistStep } from './brain-blueprint.js';
 
@@ -201,6 +206,7 @@ try {
 // Initialize components
 const sessionManager = new SessionManager(WORKSPACE);
 const app = express();
+app.set('trust proxy', 'loopback');
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
@@ -212,6 +218,7 @@ configureToolRuntime({
 
 // Initialize message router and adapters
 const messageRouter = new MessageRouter();
+const miniAppConfig = config.channels?.miniApp || { enabled: false, allowedOrigin: '' };
 
 // Initialize WhatsApp adapter if configured.
 const whatsappConfig = config.channels?.whatsapp || { enabled: false };
@@ -267,6 +274,10 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
   try {
     const telegramAdapter = new TelegramAdapter({
       ...telegramConfig,
+      miniAppUrl: enabledMiniAppLaunchUrl(
+        miniAppConfig.enabled,
+        telegramConfig.miniAppUrl
+      ),
       whisperApiKey: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey,
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
     }, async (message) => {
@@ -276,6 +287,10 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       });
       if (message.reply) await message.reply(response);
       return response;
+    }, {
+      webAppDataHandler: miniAppConfig.enabled
+        ? async (message) => persistTelegramMiniAppFallback(sessionManager, message)
+        : null
     });
     messageRouter.registerAdapter('telegram', telegramAdapter);
     logger.info('Telegram adapter initialized with voice support');
@@ -365,13 +380,32 @@ app.use('/api/chat', chatLimiter);
 const teamsRouteHandler = teamsAdapter ? teamsAdapter.createRouteHandler() : null;
 
 app.use('/api', (req, res, next) => {
-  if (hasIndependentApiAuth({
-    method: req.method,
-    path: req.path,
-    teamsEnabled: Boolean(teamsRouteHandler),
-    hasTelegramInitData: Boolean(req.get('X-Telegram-Init-Data')?.trim())
+  const isMiniAppSubmit = (
+    miniAppConfig.enabled
+    && req.method === 'POST'
+    && req.path === '/miniapp/submit'
+  );
+  const miniAppSubmitAuthenticated = isMiniAppSubmit && validateTelegramInitData(
+    req.get('X-Telegram-Init-Data') || '',
+    telegramConfig.botToken
+  );
+  if (hasIndependentAuthentication(req.method, req.path, {
+    teamsRouteEnabled: Boolean(teamsRouteHandler),
+    miniAppSubmitEnabled: miniAppConfig.enabled,
+    miniAppSubmitAuthenticated
   })) {
     return next();
+  }
+
+  if (isMiniAppSubmit && !isGatewayTokenRequired()) {
+    logEvent('warn', 'miniapp_init_data_reject', {
+      requestId: req.requestId,
+      remote: req.socket?.remoteAddress || null
+    });
+    return res.status(401).json({
+      error: 'Valid Telegram init data is required',
+      requestId: req.requestId
+    });
   }
 
   if (!isGatewayTokenRequired()) {
@@ -431,16 +465,20 @@ if (teamsRouteHandler) {
   logger.info('Teams /api/messages endpoint registered');
 }
 
-// Register Mini App routes only while the operator-controlled surface is enabled.
-if (config.channels?.miniApp?.enabled) {
+// Register Mini App routes only while the owned channel flag is enabled.
+if (miniAppConfig.enabled) {
   registerMiniAppRoutes(app, {
     handleMessage,
     pluginManager: null,
     persistence: sessionManager,
-    runtime: () => config.runtime
+    runtime: () => config.runtime,
+    miniApp: () => config.channels?.miniApp || miniAppConfig
+  });
+  logger.info('Mini App routes enabled', {
+    allowedOrigin: miniAppConfig.allowedOrigin || 'same-origin-only'
   });
 } else {
-  logger.info('MiniApp routes disabled in config');
+  logger.info('Mini App routes disabled by configuration');
 }
 
 // Cron jobs API

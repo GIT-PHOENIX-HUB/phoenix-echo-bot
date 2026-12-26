@@ -25,5 +25,10 @@ file, and restart the bot. Confirm the adapter is absent from `/api/channels/sta
 App, confirm `/api/miniapp/health` returns 404. Include `X-Phoenix-Token` when gateway authentication
 is configured. Do not edit a checked-in template unless it is the logged active path.
 
+- Telegram, Teams and WhatsApp: each has its own `channels.<name>.enabled` flag.
+- Mini App HTTP routes: `channels.miniApp.enabled` is separate from Telegram polling; turn both off to
+  remove the whole Telegram surface.
+- Outlook and Command App: no live bot surface is registered; their flags do nothing yet.
+
 ## Escalation
 Channel down or misbehaving → post to the oversight channel (FORMATION/COMMS) with the bot log lines; secrets NEVER in the post. Credential slots live in the vault/env, never in this repo. Outbound to customers is draft-first wherever an approval surface exists — never auto-send beyond the channel's scoped, ruled behavior.

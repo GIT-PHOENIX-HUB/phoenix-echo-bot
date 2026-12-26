@@ -28,9 +28,9 @@ test('channel flags control WhatsApp startup and Mini App route registration', a
   assert.match(source, /messageRouter\.registerAdapter\('whatsapp', whatsappChannel\)/);
   assert.match(source, /handleMessage\(sessionId, message\.body,/);
 
-  assert.match(source, /if \(config\.channels\?\.miniApp\?\.enabled\)/);
+  assert.match(source, /if \(miniAppConfig\.enabled\)/);
   assert.match(source, /registerMiniAppRoutes\(app,/);
-  assert.match(source, /MiniApp routes disabled in config/);
+  assert.match(source, /Mini App routes disabled by configuration/);
 });
 
 test('config keeps Mini App rollback explicit and honors the documented WhatsApp env flag', async () => {
@@ -151,18 +151,17 @@ test('operator runbooks name the live surfaces and executable verification paths
   assert.match(whatsapp, /`src\/index\.js` starts and registers `src\/channels\/whatsapp\.js`/);
   assert.match(whatsapp, /Group messages are rejected by default/);
   assert.match(whatsapp, /PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS/);
-  assert.match(miniApp, /X-Phoenix-Token: \$PHOENIX_GATEWAY_TOKEN/);
+  assert.match(miniApp, /401 without valid Telegram init data/);
   assert.match(teams, /`src\/adapters\/teams-adapter\.js`/);
   assert.match(teams, /PHOENIX_TEAMS_APP_TENANT_ID/);
   assert.match(teams, /not enforced by the live adapter/);
   assert.match(telegram, /`src\/adapters\/telegram-adapter\.js`/);
-  assert.match(telegram, /configure the bot's menu button \/ Web App URL in BotFather/);
+  assert.match(telegram, /PHOENIX_TELEGRAM_MINIAPP_URL/);
   assert.match(telegram, /localhost:18790\/health/);
   assert.match(commandApp, /does not read `channels\.commandApp\.enabled`/);
   assert.match(outlook, /does not read `channels\.outlook\.enabled`/);
 
   assert.doesNotMatch(combined, /PHOENIX_TEAMS_TENANT_ID/);
-  assert.doesNotMatch(combined, /PHOENIX_TELEGRAM_MINIAPP_URL/);
   assert.doesNotMatch(telegram, /localhost:18790\/healthz/);
   assert.doesNotMatch(commandApp, /Enabling logs one init line/);
   assert.doesNotMatch(outlook, /enabling logs `\[Outlook\] Channel initialized`/);

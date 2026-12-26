@@ -95,6 +95,44 @@ export function normalizeMiniAppSubmission(data) {
   throw new Error(`Unsupported Mini App submission type: ${type || '(missing)'}`);
 }
 
+export function configuredMiniAppOrigin(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Mini App allowed origin must be an absolute HTTP(S) URL');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Mini App allowed origin must use HTTP(S)');
+  }
+  return parsed.origin;
+}
+
+function applySubmissionCors(req, res, allowedOrigin) {
+  const requestOrigin = String(req.get('Origin') || '').trim();
+  if (!requestOrigin) {
+    return true;
+  }
+  const requestHost = String(req.get('Host') || '').trim();
+  const sameOrigin = !allowedOrigin && requestHost
+    ? configuredMiniAppOrigin(`${req.protocol}://${requestHost}`)
+    : '';
+  const effectiveOrigin = allowedOrigin || sameOrigin;
+  if (!effectiveOrigin || requestOrigin !== effectiveOrigin) {
+    res.status(403).json({
+      success: false,
+      error: 'Mini App origin is not allowed',
+      requestId: req.requestId
+    });
+    return false;
+  }
+  res.setHeader('Access-Control-Allow-Origin', effectiveOrigin);
+  res.setHeader('Vary', 'Origin');
+  return true;
+}
+
 export class MiniAppForwardError extends Error {
   constructor(message, status = 502, code = 'UPSTREAM_FAILURE') {
     super(message);
@@ -242,11 +280,44 @@ export function registerMiniAppRoutes(app, deps = {}) {
     pluginManager,
     persistence,
     runtime,
+    miniApp = {},
     fetchImpl = fetch
   } = deps;
   const currentRuntime = () => (typeof runtime === 'function' ? runtime() : runtime);
 
+  const currentAllowedOrigin = () => {
+    const current = typeof miniApp === 'function' ? miniApp() : miniApp;
+    return configuredMiniAppOrigin(current?.allowedOrigin);
+  };
+  const applyCurrentSubmissionCors = (req, res) => {
+    try {
+      return applySubmissionCors(req, res, currentAllowedOrigin());
+    } catch (error) {
+      logger.error('MiniApp CORS configuration invalid', {
+        error: error.message,
+        requestId: req.requestId
+      });
+      res.status(503).json({
+        success: false,
+        error: 'Mini App origin configuration is invalid',
+        requestId: req.requestId
+      });
+      return false;
+    }
+  };
+
+  app.options('/api/miniapp/submit', (req, res) => {
+    if (!applyCurrentSubmissionCors(req, res)) return;
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, X-Telegram-Init-Data, X-Request-Id'
+    );
+    res.status(204).end();
+  });
+
   app.post('/api/miniapp/submit', async (req, res) => {
+    if (!applyCurrentSubmissionCors(req, res)) return;
     try {
       const data = req.body;
       logger.info('MiniApp submission received', {

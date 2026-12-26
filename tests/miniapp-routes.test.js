@@ -346,7 +346,8 @@ test('HTTP response returns only the allowlisted runtime receipt', async () => {
     },
     get(path, handler) {
       routes.set(`GET ${path}`, handler);
-    }
+    },
+    options() {}
   };
   registerMiniAppRoutes(app, {
     runtime: () => ({
@@ -397,7 +398,8 @@ test('HTTP forwarding failures use the canonical response envelope', async () =>
     post(path, handler) {
       routes.set(`POST ${path}`, handler);
     },
-    get() {}
+    get() {},
+    options() {}
   };
   registerMiniAppRoutes(app, {
     runtime: { baseUrl: '' }
@@ -406,7 +408,7 @@ test('HTTP forwarding failures use the canonical response envelope', async () =>
   const req = new EventEmitter();
   req.body = { type: 'service_request' };
   req.requestId = 'request-failure';
-  req.get = () => 'telegram-init';
+  req.get = (name) => (name === 'X-Telegram-Init-Data' ? 'telegram-init' : '');
   req.aborted = false;
 
   const res = new EventEmitter();
@@ -437,7 +439,8 @@ test('already-disconnected HTTP requests never start runtime forwarding', async 
     post(path, handler) {
       routes.set(`POST ${path}`, handler);
     },
-    get() {}
+    get() {},
+    options() {}
   };
   let fetchCalled = false;
   registerMiniAppRoutes(app, {
@@ -451,7 +454,7 @@ test('already-disconnected HTTP requests never start runtime forwarding', async 
   const req = new EventEmitter();
   req.body = { type: 'service_request' };
   req.requestId = 'request-already-aborted';
-  req.get = () => 'telegram-init';
+  req.get = (name) => (name === 'X-Telegram-Init-Data' ? 'telegram-init' : '');
   req.aborted = true;
 
   const res = new EventEmitter();
@@ -474,7 +477,8 @@ test('HTTP client disconnect aborts forwarding without writing a response', asyn
     post(path, handler) {
       routes.set(`POST ${path}`, handler);
     },
-    get() {}
+    get() {},
+    options() {}
   };
   registerMiniAppRoutes(app, {
     runtime: { baseUrl: 'http://runtime.test', timeoutMs: 1000 },

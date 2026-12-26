@@ -67,7 +67,7 @@
  * @property {string} address - Service address
  * @property {string} description - Description of work needed
  * @property {string} [preferredDate] - Preferred service date
- * @property {string} [urgency] - Urgency level (routine|urgent|emergency)
+ * @property {string} [urgency] - Urgency level (emergency|this_week|flexible)
  * @property {Object} [metadata] - Extra submission data
  */
 
