@@ -19,10 +19,6 @@ function expandHome(inputPath) {
   return inputPath;
 }
 
-function isTruthy(value) {
-  return /^(1|true|yes|on)$/i.test(String(value || '').trim());
-}
-
 function pickAnthropicProfile(profiles, preferredProfile) {
   const candidates = [
     preferredProfile,

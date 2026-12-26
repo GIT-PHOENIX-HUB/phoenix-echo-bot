@@ -97,7 +97,7 @@ export class PluginManager {
     let bestMatch = null;
     let bestScore = 0;
 
-    for (const [id, plugin] of this.plugins) {
+    for (const plugin of this.plugins.values()) {
       if (!plugin.triggers || plugin.triggers.length === 0) continue;
 
       for (const trigger of plugin.triggers) {

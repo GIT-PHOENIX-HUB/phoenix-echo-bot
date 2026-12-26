@@ -1,4 +1,10 @@
 node_modules/
+
+# Settings and tokens of one computer
+.env
+.env.*
+!.env.example
+
 .DS_Store
 *.log
 .phoenix-sessions/
@@ -18,3 +24,6 @@ docs/phoenix-master-vision/credentials_summary.json
 docs/phoenix-master-vision/consolidation_report.json
 docs/phoenix-master-vision/evidence/
 docs/phoenix-master-vision/*.pdf
+
+# Customer requests
+.phoenix-intake/

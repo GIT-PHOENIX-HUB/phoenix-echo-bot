@@ -13,6 +13,9 @@ import { constants as fsConstants } from 'fs';
 import { access, mkdir } from 'fs/promises';
 import { join, resolve } from 'path';
 import { getDefaultLogger } from '../logger.js';
+import { evaluateWhatsAppInbound } from './whatsapp-policy.js';
+import { DANGER_LINE } from '../emergency.js';
+import { OFFICE_PHONE } from '../office.js';
 
 const logger = getDefaultLogger();
 
@@ -118,15 +121,45 @@ export class WhatsAppChannel {
           return;
         }
 
-        const contact = await message.getContact();
-        const chat = await message.getChat();
+        // WhatsApp Web sometimes cannot look a contact or chat up. The message still carries
+        // who sent it, so a failed lookup never costs the customer an answer.
+        const sender = String(message.author || message.from || '');
+        const contact = await message.getContact().catch((error) => {
+          logger.warn('WhatsApp contact lookup failed, using the sender on the message', { error: error?.message });
+          return { number: sender.replace(/@.*$/, ''), pushname: message.notifyName || message._data?.notifyName || '' };
+        });
+        const chat = await message.getChat().catch((error) => {
+          logger.warn('WhatsApp chat lookup failed, using the chat on the message', { error: error?.message });
+          return { id: { _serialized: String(message.from || '') }, isGroup: String(message.from || '').endsWith('@g.us'), name: null };
+        });
+        const chatId = chat.id._serialized;
 
         logger.info('WhatsApp message received', {
-          from: contact.number,
           isGroup: chat.isGroup,
           messageType: message.type,
           hasMedia: message.hasMedia
         });
+
+        const policy = evaluateWhatsAppInbound(
+          {
+            chatId,
+            isGroup: chat.isGroup,
+            body: message.body,
+            type: message.type,
+            hasMedia: message.hasMedia,
+            isStatus: message.isStatus
+          },
+          this.config.allowedGroupIds
+        );
+        if (!policy.accepted) {
+          logger.info('WhatsApp message ignored by inbound policy', {
+            isGroup: chat.isGroup,
+            messageType: message.type,
+            hasMedia: message.hasMedia,
+            reason: policy.reason
+          });
+          return;
+        }
 
         // Call message handler if registered
         if (this.messageHandler) {
@@ -134,10 +167,15 @@ export class WhatsAppChannel {
             id: message.id._serialized,
             from: contact.number,
             fromName: contact.pushname || contact.name || contact.number,
-            chatId: chat.id._serialized,
+            chatId,
             isGroup: chat.isGroup,
             groupName: chat.isGroup ? chat.name : null,
-            body: message.body,
+            body: policy.text,
+            mediaKind: policy.mediaKind,
+            unknownType: policy.unknownType,
+            location: message.location
+              ? { lat: Number(message.location.latitude), lng: Number(message.location.longitude) }
+              : null,
             type: message.type,
             timestamp: message.timestamp,
             hasMedia: message.hasMedia,
@@ -151,6 +189,12 @@ export class WhatsAppChannel {
           error: error.message,
           stack: error.stack
         });
+        // Never silence. The handler answers its own failures, so this is for anything before it.
+        if (!error?.answered) {
+          await Promise.resolve()
+            .then(() => message.reply(`${DANGER_LINE}\n\nSorry, we could not answer just now. Please call us at ${OFFICE_PHONE}.`))
+            .catch(() => {});
+        }
       }
     });
 
@@ -161,7 +205,6 @@ export class WhatsAppChannel {
       try {
         const chat = await message.getChat();
         logger.info('WhatsApp message sent', {
-          to: chat.id._serialized,
           isGroup: chat.isGroup,
           messageType: message.type
         });
@@ -192,7 +235,7 @@ export class WhatsAppChannel {
    */
   async start() {
     logger.info('Starting WhatsApp client...');
-    await mkdir(this.sessionDir, { recursive: true });
+    await mkdir(this.sessionDir, { recursive: true, mode: 0o700 });
     await access(this.sessionDir, fsConstants.R_OK | fsConstants.W_OK);
 
     try {
@@ -224,7 +267,7 @@ export class WhatsAppChannel {
 
   /**
    * Send a message
-   * @param {string} to - Phone number (e.g., '17209550284@c.us') or chat ID
+   * @param {string} to - Phone number (e.g., '17205550123@c.us') or chat ID
    * @param {string} text - Message text
    * @returns {Promise<Object>} Sent message
    */
@@ -245,7 +288,6 @@ export class WhatsAppChannel {
       const message = await this.client.sendMessage(chatId, text);
       
       logger.info('WhatsApp message sent', {
-        to: chatId,
         length: text.length
       });
 
@@ -255,7 +297,6 @@ export class WhatsAppChannel {
       };
     } catch (error) {
       logger.error('Failed to send WhatsApp message', {
-        to,
         error: error.message
       });
       throw error;
@@ -294,14 +335,18 @@ export class WhatsAppChannel {
  * @param {Function} messageHandler - Message handler function
  * @returns {WhatsAppChannel} WhatsApp channel instance
  */
-export async function createWhatsAppChannel(config, messageHandler) {
+export function createWhatsAppChannel(config, messageHandler) {
   const channel = new WhatsAppChannel(config);
   
   if (messageHandler) {
     channel.onMessage(messageHandler);
   }
 
-  await channel.start();
+  void channel.start().catch((error) => {
+    logger.error('WhatsApp asynchronous startup failed', {
+      error: error?.message || String(error)
+    });
+  });
   
   return channel;
 }

@@ -1,67 +1,61 @@
-# Build Doc — phoenix-echo-bot
-**Owner:** GIT-PHOENIX-HUB | **Last Updated:** 2026-04-06
+# Build Doc: phoenix-echo-bot
+**Owner:** GIT-PHOENIX-HUB | **Last Updated:** 2026-12-25
+
+"Done" below means built and tested on branch `claude/echo-bot-buildout`. Nothing here is live until
+Shane merges and deploys it.
 
 ## Objectives
 
-1. ~~Merge and stabilize all open channel branches into main.~~ **DONE** — All 6 channel branches merged via PRs #6-#11. Channel adapters live in `src/channels/`.
-2. 2. ~~Apply the `feature/phoenix-apps-hardening-20260322-r2` hardening branch changes into main.~~ **DONE** — Merged via PR #3.
-   3. 3. Add CLAUDE.md / AGENTS.md governance doc to the repo root (flagged MEDIUM in audit). **PENDING**
-      4. 4. Establish a working test suite. **PARTIAL** — 4 test files now in `tests/` from parallel build extraction. Framework selection NEEDS SHANE INPUT.
-         5. 5. Configure a linter (ESLint). **PENDING** — NEEDS SHANE INPUT on ruleset.
-            6. 6. Resolve the `docs/deep-research/` archival question. **PENDING** — NEEDS SHANE INPUT.
-               7. 7. Move `CODEX_TRANSFER_HANDOFF_2026-02-21.md` from repo root to `docs/`. **PENDING** — Still in root.
-                 
-                  8. ## Current State (as of 2026-04-06)
-                 
-                  9. **Branches:** 2 (main + claude/phoenix-parallel-build-8tcBF)
-                  10. **Commits:** 17
-                  11. **PRs:** 13 total (11 closed/merged, PR #12 closed, PR #13 merged)
-                 
-                  12. ### Source (`src/`)
-                  13. - 4 directories: adapters/ (2), channels/ (6), contracts/, plugins/ (5)
-                      - - 16 JS files including echo-identity.js, echo-persistence.js, gateway-client.js
-                        - - Plugin system: electrical-guru, phoenix-knowledge, rexel, servicefusion, plugin-manager
-                         
-                          - ### Tests (`tests/`)
-                          - - 4 test files: echo-persistence, gateway-client, message-router, plugin-manager
-                            - - No test runner configured yet
-                             
-                              - ### Channels (`src/channels/`)
-                              - - telegram.js, teams.js — fully built
-                                - - whatsapp.js — built, currently disabled
-                                  - - outlook.js, mini-app.js, command-app.js — scaffolds
-                                   
-                                    - ## Success Criteria
-                                   
-                                    - - [x] All channels/* remote branches merged or archived
-                                      - [ ] - [x] feature/phoenix-apps-hardening merged (PR #3)
-                                      - [ ] - [x] Parallel build unique files extracted to main (PR #13)
-                                      - [ ] - [ ] CLAUDE.md / AGENTS.md added to repo root
-                                      - [ ] - [ ] Linter (ESLint) configured and passing in CI
-                                      - [ ] - [ ] Smoke test suite runs in CI
-                                      - [ ] - [ ] CODEX_TRANSFER_HANDOFF moved from root to docs/
-                                      - [ ] - [ ] docs/deep-research/ status decided
-                                      - [ ] - [x] All secrets remain env: refs — no raw credentials committed
-                                     
-                                      - [ ] ## Change Process
-                                     
-                                      - [ ] All changes follow the Phoenix Electric governance model:
-                                     
-                                      - [ ] 1. **Branch:** Create feature branch from main
-                                      - [ ] 2. **Develop:** Make changes with clear, atomic commits
-                                      - [ ] 3. **PR:** Open pull request with description
-                                      - [ ] 4. **Review:** Required approval from @GIT-PHOENIX-HUB/humans-maintainers
-                                      - [ ] 5. **CI:** All status checks must pass (when configured)
-                                      - [ ] 6. **Merge:** Squash merge to main
-                                     
-                                      - [ ] No force push. No direct commits to main. No deletion without guardian-override-delete label.
-                                     
-                                      - [ ] ## NEEDS SHANE INPUT
-                                     
-                                      - [ ] - **Test framework:** Jest or Node.js built-in node:test?
-                                      - [ ] - **ESLint ruleset:** Standard, Airbnb, or custom?
-                                      - [ ] - **deep-research/ disposition:** Keep, freeze, move, or remove?
-                                      - [ ] - **Voice channel timeline:** Active or deferred?
-                                      - [ ] - **Multi-agent routing timeline:** Active or deferred?
-                                      - [ ] - **VPS deployment status:** Running on VPS, or only Mac Studio?
-                                      - [ ] - **Overnight intel cron jobs:** Fully configured or still scaffolded?
+| # | Objective | State |
+|---|---|---|
+| 1 | Merge the channel branches into main | Done (PRs #6 to #11) |
+| 2 | Apply the hardening branch | Done (PR #3) |
+| 3 | Agent rules at the repo root | Done: `AGENTS.md`, `CLAUDE.md` |
+| 4 | Working test suite | Done: `npm test`, using Node's built-in `node:test` |
+| 5 | ESLint | Done: ESLint's own recommended rules, `npm run lint` |
+| 6 | Decide what happens to `docs/deep-research/` | **Needs Shane.** Left untouched |
+| 7 | Move `CODEX_TRANSFER_HANDOFF` into `docs/` | Done (PR #15) |
+| 8 | Forward mini app requests to the runtime intake | Done and tested against a stand-in runtime |
+| 9 | One runbook per channel | Done: `runbooks/channels/` |
+
+## Channels
+
+| Channel | State |
+|---|---|
+| Telegram, Teams, WhatsApp | Started by the gateway when enabled. Only Telegram is covered by a full run-through test; Teams and WhatsApp have not been run here |
+| Mini app | Submit and chat routes work end to end against stand-ins |
+| Outlook | Not built. The runbook says this waits for an order and must fit with the Mail Courier system |
+| Command App | Not built. The runbook says joining it to this hub is Shane's design call |
+
+## Success criteria
+
+- [x] Channel branches merged
+- [x] Hardening branch merged
+- [x] Parallel-build files moved to main (PR #13)
+- [x] `CLAUDE.md` / `AGENTS.md` at the root
+- [x] ESLint configured, with a CI job that runs it
+- [x] Tests run in CI (`.github/workflows/ci.yml`)
+- [x] `CODEX_TRANSFER_HANDOFF` moved to `docs/`
+- [ ] `docs/deep-research/` decided
+- [x] Secrets are `env:` references only
+
+## Change process
+
+1. Branch from main.
+2. Small, clear commits.
+3. Pull request with a description.
+4. Review by @GIT-PHOENIX-HUB/humans-maintainers.
+5. CI passes.
+6. Squash merge to main.
+
+No force push. No direct commits to main. No deletion without the `guardian-override-delete` label.
+
+## Needs Shane
+
+- **`docs/deep-research/`:** keep, freeze, move or remove?
+- **Runtime intake:** its code is in another repo, so the field names and accepted values here come from
+  this repo's own notes. Check one real request against it before going live.
+- **Voice, multi-agent routing, overnight jobs:** active or deferred?
+- **Where it runs:** VPS, Mac Studio or both?
+- **Outlook and Command App on this hub:** build, or leave out?
+- **ESLint and test runner:** the simplest choices were used. Say so if you want others.

@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from 'fs/promises';
+import { PRIVATE_DIR, PRIVATE_FILE } from './private-files.js';
 import { join } from 'path';
 
 const BLUEPRINT_VERSION = 4;
@@ -769,8 +770,8 @@ async function readProgress(workspaceRoot) {
 
 async function writeProgress(workspaceRoot, progress) {
   const filePath = progressFilePath(workspaceRoot);
-  await mkdir(join(workspaceRoot, '.phoenix-sessions'), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(progress, null, 2)}\n`, 'utf8');
+  await mkdir(join(workspaceRoot, '.phoenix-sessions'), { recursive: true, mode: PRIVATE_DIR });
+  await writeFile(filePath, `${JSON.stringify(progress, null, 2)}\n`, { encoding: 'utf8', mode: PRIVATE_FILE });
 }
 
 function summarizeSteps(steps) {

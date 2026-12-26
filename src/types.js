@@ -60,16 +60,60 @@
  */
 
 /**
- * @typedef {Object} MiniAppSubmission
- * @property {string} type - Submission type (service_request|generator_lead|maintenance_booking|quote_request)
+ * What the mini app sends to POST /api/miniapp/submit. The exact examples are in
+ * tests/fixtures/miniapp-submissions.json. `normalizeMiniAppSubmission` also takes
+ * the runtime's own field names (`property_type`, `load_watts`, `service_key`).
+ *
+ * @typedef {Object} MiniAppSubmissionBase
+ * @property {string} [submissionId] - Same value on every retry of one request
  * @property {string} name - Customer name
- * @property {string} phone - Customer phone
- * @property {string} email - Customer email
- * @property {string} address - Service address
- * @property {string} description - Description of work needed
- * @property {string} [preferredDate] - Preferred service date
- * @property {string} [urgency] - Urgency level (routine|urgent|emergency)
- * @property {Object} [metadata] - Extra submission data
+ * @property {string} phone - US phone number
+ */
+
+/**
+ * @typedef {MiniAppSubmissionBase & {
+ *   type: 'service_request',
+ *   category: string,
+ *   urgency?: 'emergency'|'this_week'|'flexible'|'soon',  ('soon' is an older name for 'this_week', still accepted)
+ *   property?: 'residential'|'commercial',
+ *   address?: string,
+ *   notes?: string,
+ *   location?: {lat: number, lng: number}|null
+ * }} ServiceRequestSubmission
+ */
+
+/**
+ * Coverage must be the customer's own choice; the gateway never fills it in.
+ *
+ * @typedef {MiniAppSubmissionBase & {
+ *   type: 'generator_lead',
+ *   sqft: number,
+ *   totalLoadWatts: number,
+ *   coverage: 'essential'|'managed'|'full',
+ *   requiredKW?: number,
+ *   circuits?: string[],
+ *   recommended?: string|null,
+ *   recommendedKW?: number|null,
+ *   alternative?: string|null,
+ *   exceedsTool?: boolean
+ * }} GeneratorLeadSubmission
+ */
+
+/**
+ * @typedef {MiniAppSubmissionBase & {
+ *   type: 'maintenance_request',
+ *   serviceCode: 'GEN_MAINT'|'GEN_BATT'|'GEN_WIFI'|'GEN_LOAD_SHED'|'GEN_WARRANTY_EXT'|'GEN_REPAIR',
+ *   service?: string,
+ *   generatorModel?: string,
+ *   address?: string,
+ *   notes?: string,
+ *   preferredDate?: string,
+ *   preferredTime?: ''|'any'|'morning'|'afternoon'
+ * }} MaintenanceRequestSubmission
+ */
+
+/**
+ * @typedef {ServiceRequestSubmission|GeneratorLeadSubmission|MaintenanceRequestSubmission} MiniAppSubmission
  */
 
 export default {};

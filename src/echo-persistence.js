@@ -10,6 +10,7 @@ import { readFile, appendFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { getDefaultLogger } from './logger.js';
+import { PRIVATE_DIR, PRIVATE_FILE } from './private-files.js';
 
 /** @typedef {import('./types.js').EchoContext} EchoContext */
 
@@ -19,11 +20,6 @@ const logger = getDefaultLogger().child({ component: 'echo-persistence' });
  * Maximum context entries per user before summarization
  */
 const MAX_USER_MEMORY_ENTRIES = 200;
-
-/**
- * Maximum context entries per channel before pruning
- */
-const MAX_CHANNEL_STATE_ENTRIES = 100;
 
 export class EchoPersistence {
   /**
@@ -47,7 +43,7 @@ export class EchoPersistence {
    */
   async ensureDir() {
     if (this._dirEnsured) return;
-    await mkdir(this.persistDir, { recursive: true });
+    await mkdir(this.persistDir, { recursive: true, mode: PRIVATE_DIR });
     this._dirEnsured = true;
   }
 
@@ -140,7 +136,7 @@ export class EchoPersistence {
       timestamp: entry.timestamp || new Date().toISOString()
     };
 
-    await appendFile(path, JSON.stringify(record) + '\n', 'utf-8');
+    await appendFile(path, JSON.stringify(record) + '\n', { encoding: 'utf-8', mode: PRIVATE_FILE });
 
     // Update cache
     const memory = await this.loadUserMemory(userId);
@@ -169,7 +165,7 @@ export class EchoPersistence {
       timestamp: new Date().toISOString()
     };
 
-    await appendFile(path, JSON.stringify(record) + '\n', 'utf-8');
+    await appendFile(path, JSON.stringify(record) + '\n', { encoding: 'utf-8', mode: PRIVATE_FILE });
 
     // Update cache
     const memory = await this.loadUserMemory(userId);
@@ -240,7 +236,7 @@ export class EchoPersistence {
       timestamp: new Date().toISOString()
     };
 
-    await appendFile(path, JSON.stringify(record) + '\n', 'utf-8');
+    await appendFile(path, JSON.stringify(record) + '\n', { encoding: 'utf-8', mode: PRIVATE_FILE });
 
     const channelState = await this.loadChannelState(channelId);
     channelState.state = { ...channelState.state, ...stateUpdate };
@@ -314,7 +310,7 @@ export class EchoPersistence {
     allEntries.push(...toKeep);
 
     const content = allEntries.map((e) => JSON.stringify(e)).join('\n') + '\n';
-    await writeFile(path, content, 'utf-8');
+    await writeFile(path, content, { encoding: 'utf-8', mode: PRIVATE_FILE });
 
     // Update cache
     memory.context = [summaryEntry, ...toKeep];

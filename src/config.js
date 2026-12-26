@@ -1,7 +1,8 @@
 import { readFile } from 'fs/promises';
-import { existsSync } from 'fs';
+import { existsSync, realpathSync } from 'fs';
 import { homedir } from 'os';
-import { resolve } from 'path';
+import { basename, dirname, resolve } from 'path';
+import { normalizeWhatsAppGroupIds } from './channels/whatsapp-policy.js';
 
 const DEFAULT_CONFIG = {
   gateway: {
@@ -13,6 +14,12 @@ const DEFAULT_CONFIG = {
     }
   },
   workspace: '',
+  runtime: {
+    baseUrl: 'http://127.0.0.1:9120',
+    wsUrl: 'ws://127.0.0.1:9120/ws',
+    token: '',
+    timeoutMs: 10000
+  },
   agent: {
     model: 'claude-sonnet-4-5-20250929',
     maxIterations: 25,
@@ -26,12 +33,18 @@ const DEFAULT_CONFIG = {
   channels: {
     whatsapp: {
       enabled: false,
-      sessionDir: '~/.phoenix-echo/whatsapp-session'
+      sessionDir: '~/.phoenix-echo/whatsapp-session',
+      allowedGroupIds: []
     },
     telegram: {
       enabled: false,
       botToken: '',
-      pollIntervalMs: 300
+      // The name of our bot, without the @. No default on purpose: Telegram stays off until it is set.
+      botUsername: '',
+      pollIntervalMs: 300,
+      miniAppUrl: '',
+      apiBaseUrl: '',
+      operatorChatIds: []
     },
     teams: {
       enabled: false,
@@ -39,7 +52,28 @@ const DEFAULT_CONFIG = {
       appPassword: '',
       appTenantId: '',
       serviceUrl: ''
+    },
+    miniApp: {
+      enabled: false,
+      allowedOrigin: '',
+      notifyChatId: '',
+      // Telegram takes about 20 a minute into one group. The rest is kept free for danger.
+      staffAlertsPerMinute: 12,
+      // Questions one signed-in person may send through the app in a minute.
+      chatPerMinute: 30
     }
+  },
+  // How much customers may ask of the AI. Operators and the staff chat are never limited.
+  customerLimits: {
+    perPersonPerHour: 20,
+    perPersonPerDay: 50,
+    everyonePerDay: 300,
+    // On a busy day (70% of the ceiling used) one person may have this many, so a few busy accounts cannot use it all up.
+    busyDayPerPerson: 10,
+    // A person's first messages of the day are answered even past the ceiling, from a reserve of a fifth of it.
+    firstMessagesKept: 3,
+    maxMessageLength: 2000,
+    exemptIds: []
   },
   cron: {
     enabled: false,
@@ -68,7 +102,18 @@ function isObject(value) {
 }
 
 function deepMerge(base, override) {
-  const output = { ...base };
+  const output = {};
+  for (const [key, value] of Object.entries(base || {})) {
+    if (isObject(value)) {
+      output[key] = deepMerge(value, {});
+    } else if (Array.isArray(value)) {
+      output[key] = value.map((item) => (
+        isObject(item) ? deepMerge(item, {}) : item
+      ));
+    } else {
+      output[key] = value;
+    }
+  }
   for (const [key, value] of Object.entries(override || {})) {
     if (isObject(value) && isObject(output[key])) {
       output[key] = deepMerge(output[key], value);
@@ -92,6 +137,26 @@ function resolveEnvRef(value) {
   const envKey = value.slice(4).trim();
   if (!envKey) return '';
   return process.env[envKey] || '';
+}
+
+const CUSTOMER_LIMIT_ENV = {
+  perPersonPerHour: 'PHOENIX_CUSTOMER_MESSAGES_PER_HOUR',
+  perPersonPerDay: 'PHOENIX_CUSTOMER_MESSAGES_PER_DAY',
+  everyonePerDay: 'PHOENIX_CUSTOMER_MESSAGES_ALL_PER_DAY',
+  busyDayPerPerson: 'PHOENIX_CUSTOMER_MESSAGES_BUSY_DAY',
+  firstMessagesKept: 'PHOENIX_CUSTOMER_FIRST_MESSAGES_KEPT',
+  maxMessageLength: 'PHOENIX_CUSTOMER_MESSAGE_MAX_LENGTH'
+};
+
+/** A value that is not a whole number above zero gets the default, never "no limit". */
+function normalizeCustomerLimits(value) {
+  const limits = {};
+  for (const [key, envKey] of Object.entries(CUSTOMER_LIMIT_ENV)) {
+    const asked = Number(process.env[envKey] ?? value?.[key]);
+    limits[key] = Number.isSafeInteger(asked) && asked > 0 ? asked : DEFAULT_CONFIG.customerLimits[key];
+  }
+  limits.exemptIds = normalizeWhatsAppGroupIds(process.env.PHOENIX_CUSTOMER_LIMIT_EXEMPT_IDS ?? value?.exemptIds);
+  return limits;
 }
 
 function normalizeJobs(jobs) {
@@ -142,6 +207,12 @@ export function resolveGatewayToken(config) {
   return String(fromEnv || fromConfig).trim();
 }
 
+export function resolveRuntimeToken(config) {
+  const fromConfig = resolveEnvRef(config?.runtime?.token || '');
+  const fromEnv = process.env.PHOENIX_RUNTIME_TOKEN || '';
+  return String(fromEnv || fromConfig).trim();
+}
+
 export async function loadConfig(options = {}) {
   const projectRoot = options.projectRoot || process.cwd();
   const configPath = expandHome(process.env.PHOENIX_CONFIG_PATH || '~/.phoenix-echo/config.json');
@@ -172,6 +243,11 @@ export async function loadConfig(options = {}) {
     config.channels.teams = { ...config.teams };
   }
 
+  // Before the environment settings, which write into these blocks.
+  for (const [name, defaults] of Object.entries(DEFAULT_CONFIG.channels)) {
+    if (!isObject(config.channels[name])) config.channels[name] = { ...defaults };
+  }
+
   if (process.env.PHOENIX_PORT) {
     config.gateway.port = Number(process.env.PHOENIX_PORT);
   }
@@ -190,8 +266,29 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_LOG_FILE) {
     config.logging.file = process.env.PHOENIX_LOG_FILE;
   }
+  if (!isObject(config.runtime)) {
+    config.runtime = { ...DEFAULT_CONFIG.runtime };
+  }
+  if (process.env.PHOENIX_RUNTIME_URL) {
+    config.runtime.baseUrl = process.env.PHOENIX_RUNTIME_URL;
+  }
+  if (process.env.PHOENIX_RUNTIME_WS_URL) {
+    config.runtime.wsUrl = process.env.PHOENIX_RUNTIME_WS_URL;
+  }
+  if (process.env.PHOENIX_RUNTIME_TOKEN) {
+    config.runtime.token = process.env.PHOENIX_RUNTIME_TOKEN;
+  }
+  if (process.env.PHOENIX_RUNTIME_TIMEOUT_MS) {
+    config.runtime.timeoutMs = process.env.PHOENIX_RUNTIME_TIMEOUT_MS;
+  }
   if (process.env.PHOENIX_AUTH_MODE) {
     config.gateway.auth.mode = process.env.PHOENIX_AUTH_MODE;
+  }
+  if (process.env.PHOENIX_WHATSAPP_ENABLED) {
+    config.channels.whatsapp.enabled = process.env.PHOENIX_WHATSAPP_ENABLED === 'true';
+  }
+  if (process.env.PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS !== undefined) {
+    config.channels.whatsapp.allowedGroupIds = process.env.PHOENIX_WHATSAPP_ALLOWED_GROUP_IDS;
   }
   if (process.env.PHOENIX_TELEGRAM_ENABLED) {
     config.channels.telegram.enabled = process.env.PHOENIX_TELEGRAM_ENABLED === 'true';
@@ -199,8 +296,34 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_TELEGRAM_BOT_TOKEN) {
     config.channels.telegram.botToken = process.env.PHOENIX_TELEGRAM_BOT_TOKEN;
   }
+  if (process.env.PHOENIX_TELEGRAM_BOT_USERNAME) {
+    config.channels.telegram.botUsername = process.env.PHOENIX_TELEGRAM_BOT_USERNAME;
+  }
   if (process.env.PHOENIX_TELEGRAM_POLL_INTERVAL_MS) {
     config.channels.telegram.pollIntervalMs = Number(process.env.PHOENIX_TELEGRAM_POLL_INTERVAL_MS);
+  }
+  if (process.env.PHOENIX_TELEGRAM_MINIAPP_URL) {
+    config.channels.telegram.miniAppUrl = process.env.PHOENIX_TELEGRAM_MINIAPP_URL;
+  }
+  if (process.env.PHOENIX_MINIAPP_ENABLED) {
+    config.channels.miniApp.enabled = process.env.PHOENIX_MINIAPP_ENABLED === 'true';
+  }
+  if (process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN !== undefined) {
+    config.channels.miniApp.allowedOrigin = process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN;
+  }
+  if (process.env.PHOENIX_TELEGRAM_API_BASE_URL) {
+    config.channels.telegram.apiBaseUrl = process.env.PHOENIX_TELEGRAM_API_BASE_URL;
+  }
+  // Blank counts for these two as well: it must clear what the config file says.
+  if (process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID !== undefined) {
+    config.channels.miniApp.notifyChatId = process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID;
+  }
+  // Blank counts here: clearing the setting must take the access away.
+  if (process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS !== undefined) {
+    config.channels.telegram.operatorChatIds = process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS;
+  }
+  if (process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS !== undefined) {
+    config.channels.whatsapp.operatorChatIds = process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS;
   }
   if (process.env.PHOENIX_TEAMS_ENABLED) {
     config.channels.teams.enabled = process.env.PHOENIX_TEAMS_ENABLED === 'true';
@@ -228,25 +351,46 @@ export async function loadConfig(options = {}) {
   config.logging.file = expandHome(config.logging.file || '');
   config.gateway.auth.mode = String(config.gateway.auth.mode || 'token').toLowerCase();
   config.gateway.auth.token = resolveGatewayToken(config);
+  config.runtime.baseUrl = String(
+    resolveEnvRef(config.runtime.baseUrl || '') || DEFAULT_CONFIG.runtime.baseUrl
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  config.runtime.wsUrl = String(config.runtime.wsUrl || DEFAULT_CONFIG.runtime.wsUrl).trim();
+  config.runtime.token = resolveRuntimeToken(config);
+  const runtimeTimeoutMs = Math.floor(Number(config.runtime.timeoutMs));
+  if (!Number.isFinite(runtimeTimeoutMs) || runtimeTimeoutMs <= 0 || runtimeTimeoutMs > 120000) {
+    throw new Error(`Invalid runtime timeout: ${config.runtime.timeoutMs}`);
+  }
+  config.runtime.timeoutMs = runtimeTimeoutMs;
 
-  if (!isObject(config.channels)) {
-    config.channels = {};
-  }
-  if (!isObject(config.channels.whatsapp)) {
-    config.channels.whatsapp = { ...DEFAULT_CONFIG.channels.whatsapp };
-  }
-  if (!isObject(config.channels.telegram)) {
-    config.channels.telegram = { ...DEFAULT_CONFIG.channels.telegram };
-  }
-  if (!isObject(config.channels.teams)) {
-    config.channels.teams = { ...DEFAULT_CONFIG.channels.teams };
-  }
   config.channels.whatsapp.enabled = config.channels.whatsapp.enabled === true;
   config.channels.whatsapp.sessionDir = resolve(
     expandHome(config.channels.whatsapp.sessionDir || DEFAULT_CONFIG.channels.whatsapp.sessionDir)
   );
+  config.channels.whatsapp.allowedGroupIds = normalizeWhatsAppGroupIds(
+    config.channels.whatsapp.allowedGroupIds
+  );
   config.channels.telegram.enabled = config.channels.telegram.enabled === true;
   config.channels.telegram.botToken = resolveEnvRef(config.channels.telegram.botToken || '');
+  config.channels.telegram.botUsername = String(resolveEnvRef(config.channels.telegram.botUsername || '')).trim().replace(/^@/, '');
+  config.channels.telegram.miniAppUrl = resolveEnvRef(config.channels.telegram.miniAppUrl || '');
+  for (const name of ['telegram', 'whatsapp']) {
+    config.channels[name].operatorChatIds = normalizeWhatsAppGroupIds(
+      config.channels[name].operatorChatIds
+    );
+  }
+  config.channels.miniApp.notifyChatId = String(
+    resolveEnvRef(config.channels.miniApp.notifyChatId || '')
+  ).trim();
+  const chatPerMinute = Number(process.env.PHOENIX_MINIAPP_CHAT_PER_MINUTE ?? config.channels.miniApp.chatPerMinute);
+  config.channels.miniApp.chatPerMinute = Number.isSafeInteger(chatPerMinute) && chatPerMinute > 0
+    ? chatPerMinute
+    : DEFAULT_CONFIG.channels.miniApp.chatPerMinute;
+  const staffAlertsPerMinute = Number(process.env.PHOENIX_STAFF_ALERTS_PER_MINUTE ?? config.channels.miniApp.staffAlertsPerMinute);
+  config.channels.miniApp.staffAlertsPerMinute = Number.isSafeInteger(staffAlertsPerMinute) && staffAlertsPerMinute > 1
+    ? staffAlertsPerMinute
+    : DEFAULT_CONFIG.channels.miniApp.staffAlertsPerMinute;
   const pollIntervalMs = Number(config.channels.telegram.pollIntervalMs);
   config.channels.telegram.pollIntervalMs =
     Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
@@ -257,6 +401,12 @@ export async function loadConfig(options = {}) {
   config.channels.teams.appPassword = resolveEnvRef(config.channels.teams.appPassword || '');
   config.channels.teams.appTenantId = resolveEnvRef(config.channels.teams.appTenantId || '');
   config.channels.teams.serviceUrl = resolveEnvRef(config.channels.teams.serviceUrl || '');
+  config.channels.miniApp.enabled = config.channels.miniApp.enabled === true;
+  config.channels.miniApp.allowedOrigin = resolveEnvRef(
+    config.channels.miniApp.allowedOrigin || ''
+  );
+
+  config.customerLimits = normalizeCustomerLimits(config.customerLimits);
 
   const cronConfig = config?.cron && typeof config.cron === 'object' ? config.cron : {};
   config.cron = {
@@ -288,26 +438,25 @@ class ConfigWatcher extends EventEmitter {
     super();
     this.configPath = configPath;
     this.reloadFn = reloadFn;
-    this.watcher = null;
+    this.watchers = [];
     this.debounceTimer = null;
     this.debounceMs = 500;
   }
 
   start() {
-    if (this.watcher || !existsSync(this.configPath)) {
+    if (this.watchers.length > 0 || !existsSync(this.configPath)) {
       return;
     }
 
     try {
-      this.watcher = watch(this.configPath, (eventType) => {
-        if (eventType === 'change') {
-          this.scheduleReload();
-        }
-      });
-
-      this.watcher.on('error', (error) => {
-        this.emit('error', error);
-      });
+      // The folder, not the file: many editors save by moving a new file over the old one,
+      // and a watch on the old file never hears of that. A linked config is watched at both ends.
+      this.watchers = [...new Set([this.configPath, realpathSync(this.configPath)])].map((path) => (
+        watch(dirname(path), (_eventType, name) => {
+          if (!name || name === basename(path)) this.scheduleReload();
+        })
+      ));
+      for (const watcher of this.watchers) watcher.on('error', (error) => this.emit('error', error));
     } catch (error) {
       this.emit('error', error);
     }
@@ -338,10 +487,8 @@ class ConfigWatcher extends EventEmitter {
       this.debounceTimer = null;
     }
 
-    if (this.watcher) {
-      this.watcher.close();
-      this.watcher = null;
-    }
+    for (const watcher of this.watchers) watcher.close();
+    this.watchers = [];
   }
 }
 
@@ -352,6 +499,7 @@ export function createConfigWatcher(configPath, reloadFn) {
 export default {
   loadConfig,
   resolveGatewayToken,
+  resolveRuntimeToken,
   expandHome,
   createConfigWatcher
 };

@@ -10,7 +10,10 @@
  * - Mini App launch context
  * - Data validation (Telegram WebApp hash verification)
  *
- * Status: SCAFFOLD — needs wiring to Mini App repo
+ * Status: UNUSED. The work described above is done elsewhere and nothing imports this class:
+ * - sign-in check: src/http-auth.js
+ * - requests and questions: src/miniapp-routes.js
+ * - data sent from a keyboard-button launch: src/miniapp-fallback.js
  */
 
 export default class MiniAppChannel {

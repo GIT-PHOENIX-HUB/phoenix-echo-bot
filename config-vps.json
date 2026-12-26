@@ -19,18 +19,35 @@
     "telegram": {
       "enabled": true,
       "botToken": "env:TELEGRAM_BOT_TOKEN",
-      "pollIntervalMs": 300
+      "botUsername": "env:PHOENIX_TELEGRAM_BOT_USERNAME",
+      "pollIntervalMs": 300,
+      "miniAppUrl": "env:PHOENIX_TELEGRAM_MINIAPP_URL"
     },
     "whatsapp": {
       "enabled": false
     },
     "teams": {
       "enabled": false
+    },
+    "miniApp": {
+      "enabled": false,
+      "allowedOrigin": "env:PHOENIX_MINIAPP_ALLOWED_ORIGIN"
     }
+  },
+  "customerLimits": {
+    "perPersonPerHour": 20,
+    "perPersonPerDay": 50,
+    "everyonePerDay": 300,
+    "maxMessageLength": 2000,
+    "exemptIds": []
   },
   "cron": {
     "enabled": false,
     "enableOvernightIntel": false,
     "jobs": []
+  },
+  "runtime": {
+    "baseUrl": "http://127.0.0.1:9120",
+    "timeoutMs": 10000
   }
 }

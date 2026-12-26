@@ -8,6 +8,7 @@
 import { readFile, appendFile, mkdir, readdir, writeFile, stat, rename } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
+import { PRIVATE_DIR, PRIVATE_FILE } from './private-files.js';
 
 function blockToText(block) {
   if (!block || typeof block !== 'object') {
@@ -49,6 +50,11 @@ function contentToText(content) {
   }
 }
 
+/** WhatsApp session names contain the customer's phone number. Keep it out of logs. */
+export function withoutPhone(sessionId) {
+  return /^whatsapp-/i.test(sessionId) ? sessionId.replace(/\d{5,}/g, (digits) => `***${digits.slice(-2)}`) : sessionId;
+}
+
 export class SessionManager {
   constructor(workspace) {
     this.workspace = workspace;
@@ -65,7 +71,7 @@ export class SessionManager {
   async ensureDir() {
     if (this._dirEnsured) return;
     if (!this._dirEnsurePromise) {
-      this._dirEnsurePromise = mkdir(this.sessionsDir, { recursive: true })
+      this._dirEnsurePromise = mkdir(this.sessionsDir, { recursive: true, mode: PRIVATE_DIR })
         .then(() => { this._dirEnsured = true; })
         .catch((err) => { this._dirEnsurePromise = null; throw err; });
     }
@@ -100,14 +106,15 @@ export class SessionManager {
   /**
    * Load session history
    * @param {string} sessionId 
+   * @param {{strict?: boolean}} [options] - strict: throw when the file cannot be read
    * @returns {Array} Array of message objects
    */
-  async load(sessionId) {
+  async load(sessionId, { strict = false } = {}) {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
     
     if (!existsSync(path)) {
-      console.log(`[Session] Creating new session: ${sessionId}`);
+      console.log(`[Session] Creating new session: ${withoutPhone(sessionId)}`);
       return [];
     }
 
@@ -118,15 +125,16 @@ export class SessionManager {
         try {
           return JSON.parse(line);
         } catch {
-          console.warn(`[Session] Invalid JSON line in ${sessionId}, skipping`);
+          console.warn(`[Session] Invalid JSON line in ${withoutPhone(sessionId)}, skipping`);
           return null;
         }
       }).filter(Boolean);
       
-      console.log(`[Session] Loaded ${messages.length} messages from ${sessionId}`);
+      console.log(`[Session] Loaded ${messages.length} messages from ${withoutPhone(sessionId)}`);
       return messages;
     } catch (error) {
-      console.error(`[Session] Error loading ${sessionId}:`, error);
+      if (strict) throw error;
+      console.error(`[Session] Error loading ${withoutPhone(sessionId)}:`, error);
       return [];
     }
   }
@@ -140,7 +148,7 @@ export class SessionManager {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
     const line = JSON.stringify(message) + '\n';
-    await appendFile(path, line, 'utf-8');
+    await appendFile(path, line, { encoding: 'utf-8', mode: PRIVATE_FILE });
   }
 
   /**
@@ -152,7 +160,7 @@ export class SessionManager {
     await this.ensureDir();
     const path = this.getSessionPath(sessionId);
     const content = messages.map(m => JSON.stringify(m)).join('\n') + '\n';
-    await writeFile(path, content, 'utf-8');
+    await writeFile(path, content, { encoding: 'utf-8', mode: PRIVATE_FILE });
   }
 
   /**
@@ -235,7 +243,7 @@ export class SessionManager {
     const path = this.getSessionPath(sessionId);
     if (existsSync(path)) {
       await writeFile(path, '', 'utf-8');
-      console.log(`[Session] Cleared: ${sessionId}`);
+      console.log(`[Session] Cleared: ${withoutPhone(sessionId)}`);
     }
   }
 
@@ -338,16 +346,13 @@ export class SessionManager {
       // More aggressive: keep removing oldest messages until under token limit
       compacted = messages.slice();
       let tokens = this.calculateContextTokens(compacted);
-      let summarizedCount = 0;
 
       while (tokens > tokenLimit && compacted.length > keepCount) {
         // Remove oldest 25% of messages and replace with summary
         const removeCount = Math.max(1, Math.floor(compacted.length * 0.25));
-        const removed = compacted.slice(0, removeCount);
         const summary = this.createSummaryMessage(compacted, 0, removeCount);
         
         compacted = [summary, ...compacted.slice(removeCount)];
-        summarizedCount += removed.length;
         tokens = this.calculateContextTokens(compacted);
       }
     } else {
@@ -368,7 +373,7 @@ export class SessionManager {
       compressionRatio: ((1 - (finalTokens / originalTokens)) * 100).toFixed(1) + '%'
     };
 
-    console.log(`[Session] Compacted ${sessionId}: ${originalCount} messages (${originalTokens} tokens) -> ${compacted.length} messages (${finalTokens} tokens)`);
+    console.log(`[Session] Compacted ${withoutPhone(sessionId)}: ${originalCount} messages (${originalTokens} tokens) -> ${compacted.length} messages (${finalTokens} tokens)`);
     
     return result;
   }
@@ -393,7 +398,7 @@ export class SessionManager {
     };
 
     const checkpointPath = this.getCheckpointPath(sessionId);
-    await writeFile(checkpointPath, JSON.stringify(payload, null, 2), 'utf-8');
+    await writeFile(checkpointPath, JSON.stringify(payload, null, 2), { encoding: 'utf-8', mode: PRIVATE_FILE });
     return payload;
   }
 

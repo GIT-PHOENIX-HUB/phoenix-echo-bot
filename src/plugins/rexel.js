@@ -13,7 +13,6 @@ import { getDefaultLogger } from '../logger.js';
 const logger = getDefaultLogger().child({ component: 'plugin-rexel' });
 
 const REXEL_API_KEY = process.env.REXEL_API_KEY || '';
-const REXEL_ACCOUNT_ID = process.env.REXEL_ACCOUNT_ID || '';
 
 /**
  * Product categories in the Rexel catalog
