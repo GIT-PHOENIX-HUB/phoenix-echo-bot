@@ -91,3 +91,25 @@ test('runtime timeout cannot exceed the bounded maximum', { concurrency: false }
     await assert.rejects(loadConfig(), /Invalid runtime timeout: 120001/);
   });
 });
+
+test('a channel written as null falls back to its default, also with its environment setting present', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'phoenix-config-'));
+  const file = join(dir, 'config.json');
+  const env = { PHOENIX_CONFIG_PATH: file, PHOENIX_MINIAPP_NOTIFY_CHAT_ID: '99', PHOENIX_TELEGRAM_ENABLED: 'false', PHOENIX_WHATSAPP_ENABLED: 'false', PHOENIX_TEAMS_ENABLED: 'false' };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  try {
+    for (const channels of [null, { miniApp: null, telegram: null, whatsapp: null, teams: null }]) {
+      await writeFile(file, JSON.stringify({ channels }));
+      const { config } = await loadConfig({ projectRoot: dir });
+      assert.equal(config.channels.miniApp.enabled, false);
+      assert.equal(config.channels.miniApp.notifyChatId, '99');
+      assert.equal(config.channels.telegram.enabled, false);
+    }
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

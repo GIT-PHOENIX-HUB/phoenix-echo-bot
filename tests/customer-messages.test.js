@@ -26,8 +26,8 @@ test('danger words are caught and everyday words are not', () => {
 });
 
 test('a staff alert is never retried while Telegram may still be sending it', () => {
-  // One alert can be two calls: the note, then a copy of the customer's file.
-  const longest = 2 * buildTelegramPollingOptions().request.timeout;
+  // One alert can be three calls: the note, a copy of the customer's file, and word that the copy failed.
+  const longest = 3 * buildTelegramPollingOptions().request.timeout;
   assert.ok(new StaffAlerts({ send: async () => {} }).sendTimeoutMs > longest);
 });
 

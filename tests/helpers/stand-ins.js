@@ -142,7 +142,7 @@ export async function startStandInModel() {
 
 /** Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat. */
 export async function startStandInTelegram() {
-  const state = { sent: [], forwarded: [], failFor: [], updates: [], nextUpdate: 1 };
+  const state = { sent: [], forwarded: [], failFor: [], forwardFails: [], updates: [], nextUpdate: 1 };
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -158,6 +158,10 @@ export async function startStandInTelegram() {
       if (result.length === 0) await new Promise((done) => setTimeout(done, 50));
     } else if (method === 'getFile') {
       result = { file_path: 'voice/file.oga', file_size: 50 * 1024 * 1024 }; // too big, so nothing is downloaded
+    } else if (method === 'forwardMessage' && state.forwardFails.length > 0) {
+      const status = state.forwardFails.shift();
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error_code: status, description: 'stand-in: not copied' }));
     } else if (method === 'forwardMessage') {
       state.forwarded.push(form);
     } else if (method === 'sendMessage') {

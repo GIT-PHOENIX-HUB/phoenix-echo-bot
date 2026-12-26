@@ -30,6 +30,24 @@ export function buildTelegramPollingOptions(config = {}) {
   };
 }
 
+const MESSAGE_MAX = 4096;
+
+/** Telegram refuses a longer message outright. Split at a line or a space where there is one. */
+export function splitForTelegram(text) {
+  const parts = [];
+  let rest = String(text);
+  while (rest.length > MESSAGE_MAX) {
+    const room = rest.slice(0, MESSAGE_MAX);
+    let end = Math.max(room.lastIndexOf('\n'), room.lastIndexOf(' '));
+    if (end < MESSAGE_MAX / 2) end = MESSAGE_MAX;
+    // Never cut an emoji in half.
+    if (/[\uD800-\uDBFF]/.test(rest[end - 1])) end -= 1;
+    parts.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  return [...parts, rest].filter((part) => part.trim());
+}
+
 const MEDIA_KINDS = {
   photo: 'photo', video: 'video', video_note: 'video', animation: 'video', document: 'file', sticker: 'sticker',
   contact: 'contact', location: 'location', venue: 'location', voice: 'voice message', audio: 'audio file'
@@ -188,6 +206,11 @@ export class TelegramAdapter {
       : `We could not save your request. Please call us at ${OFFICE_PHONE}.`));
   }
 
+  async _answer(chatId, response) {
+    if (!response) return;
+    for (const part of splitForTelegram(response)) await this.bot.sendMessage(chatId, part);
+  }
+
   async _handleTextMessage(msg) {
     const chatId = msg.chat.id;
     const fromName = msg.from?.first_name || 'Unknown';
@@ -204,7 +227,7 @@ export class TelegramAdapter {
       reply: async (text) => { await this.bot.sendMessage(chatId, text); }
     });
 
-    if (response) await this.bot.sendMessage(chatId, response);
+    await this._answer(chatId, response);
   }
 
   async _handleVoiceMessage(msg, type = 'voice') {
@@ -267,7 +290,7 @@ export class TelegramAdapter {
       });
 
       // 5. Respond to same chat
-      if (response) await this.bot.sendMessage(chatId, response);
+      await this._answer(chatId, response);
     } catch (error) {
       // A person can listen to what the bot could not.
       logger.error('Voice transcription failed', { chatId, error: error.message });

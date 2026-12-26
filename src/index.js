@@ -229,15 +229,22 @@ function staffAlertProblem() {
 
 const staffAlerts = new StaffAlerts({
   problem: staffAlertProblem,
-  send: async ({ record }) => {
-    await messageRouter.sendMessage('telegram', staffChatId(), formatStaffNote(record));
+  send: async (alert) => {
+    const { record } = alert;
+    // A retry for the file alone must not repeat the note.
+    if (!alert.noteSent) await messageRouter.sendMessage('telegram', staffChatId(), formatStaffNote(record));
+    alert.noteSent = true;
     const { channel, chatId, messageId, fileId } = record.request;
     if (channel !== 'Telegram' || !fileId) return;
     try {
       await messageRouter.adapters.get('telegram').forwardMessage(staffChatId(), chatId, messageId);
     } catch (error) {
-      // The note already says what was sent and by whom.
       logger.error('Customer file could not be copied to the staff chat', { reference: record.reference, error: error.message });
+      const status = error.response?.statusCode;
+      // Telegram refuses some copies for good, such as a message the customer deleted. Anything else is tried again.
+      if (status !== 400 && status !== 403) throw error;
+      await messageRouter.sendMessage('telegram', staffChatId(),
+        `Reference: ${record.reference}\nThe customer's ${record.request.what} could not be copied here. Please ask them for it.`);
     }
   }
 });

@@ -149,6 +149,16 @@ describe('staff alerts', () => {
     assert.equal(alerts.status().lastError, null);
   });
 
+  test('a disk that fails after the alert went out does not lose the alert or its answer', async () => {
+    let sends = 0;
+    const alerts = new StaffAlerts({ send: async () => { sends += 1; }, waitMs: 500 });
+    const store = { load: async () => [], append: async () => { throw new Error('disk full'); } };
+    const outcome = await new IntakeLedger({ store, alerts }).take({ key: 'k', request: { a: 1 }, source: 'test' });
+    assert.equal(outcome.alerted, true);
+    assert.equal(sends, 1);
+    assert.equal(alerts.status().undelivered, 0);
+  });
+
   test('a slow send that arrives late counts once and is not repeated', async () => {
     let sends = 0;
     const alerts = quickAlerts({ sendTimeoutMs: 20, retryMs: [80], waitMs: 10, send: async () => { sends += 1; await pause(50); } });
@@ -341,6 +351,26 @@ describe('the running gateway with the runtime as it is today', () => {
     }
     // The file itself goes too: two photos, the document and the voice message.
     assert.deepEqual(telegram.state.forwarded.map((f) => f.chat_id), ['99', '99', '99', '99']);
+  });
+
+  test('a file that could not be copied is tried again without a second note; one that never can be is reported', async () => {
+    telegram.state.sent.length = 0;
+    telegram.state.forwarded.length = 0;
+    const photo = [{ file_id: 'p' }];
+    telegram.state.forwardFails.push(500);
+    telegram.deliver(540, { photo });
+    await until(() => telegram.state.forwarded.length === 1, 'the second try');
+    await until(() => telegram.state.sent.some((m) => m.chat_id === '540'), 'the reply');
+    assert.equal(telegram.state.sent.filter((m) => m.chat_id === '99').length, 1);
+
+    telegram.state.sent.length = 0;
+    telegram.state.forwardFails.push(400);
+    telegram.deliver(541, { photo });
+    await until(() => telegram.state.sent.some((m) => m.chat_id === '541'), 'the reply');
+    const notes = telegram.state.sent.filter((m) => m.chat_id === '99').map((m) => m.text);
+    assert.equal(notes.length, 2);
+    assert.match(notes[1], /PE-\w+[\s\S]*could not be copied/);
+    assert.equal((await status()).undelivered, 0);
   });
 
   test('an album gets one reply; a photo that cannot reach staff says to call', async () => {

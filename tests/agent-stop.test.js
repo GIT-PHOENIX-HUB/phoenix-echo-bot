@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
+import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { AgentRunner } from '../src/agent.js';
 import { startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
 
@@ -88,6 +89,18 @@ test('spend is added up over every call, and tools still run', async () => {
   assert.equal(calls.length, 2);
   assert.deepEqual(result.usage, { calls: 2, inputTokens: 20, outputTokens: 6 });
   assert.equal(logs.filter((entry) => entry.event === 'agent_iteration_result')[0].inputTokens, 10);
+});
+
+test('an answer too long for one Telegram message is sent in parts with nothing lost', async () => {
+  const handlers = new Map();
+  const sent = [];
+  const bot = { on: (name, handler) => handlers.set(name, handler), sendMessage: async (_chat, part) => { sent.push(part); } };
+  const answer = `${'A line of an answer.\n'.repeat(400)}${'x'.repeat(5000)} 🔥 end`;
+  new TelegramAdapter({ botToken: 'test' }, async () => answer, { bot });
+  await handlers.get('message')({ chat: { id: 5 }, from: { id: 5 }, text: 'hi' });
+  assert.ok(sent.length > 1);
+  assert.ok(sent.every((part) => part.length <= 4096 && part.trim()));
+  assert.equal(sent.join('').replace(/\s/g, ''), answer.replace(/\s/g, ''));
 });
 
 describe('through the running gateway', () => {

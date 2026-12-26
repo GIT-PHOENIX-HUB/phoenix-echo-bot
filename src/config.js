@@ -231,6 +231,11 @@ export async function loadConfig(options = {}) {
     config.channels.teams = { ...config.teams };
   }
 
+  // Before the environment settings, which write into these blocks.
+  for (const [name, defaults] of Object.entries(DEFAULT_CONFIG.channels)) {
+    if (!isObject(config.channels[name])) config.channels[name] = { ...defaults };
+  }
+
   if (process.env.PHOENIX_PORT) {
     config.gateway.port = Number(process.env.PHOENIX_PORT);
   }
@@ -344,21 +349,6 @@ export async function loadConfig(options = {}) {
   }
   config.runtime.timeoutMs = runtimeTimeoutMs;
 
-  if (!isObject(config.channels)) {
-    config.channels = {};
-  }
-  if (!isObject(config.channels.whatsapp)) {
-    config.channels.whatsapp = { ...DEFAULT_CONFIG.channels.whatsapp };
-  }
-  if (!isObject(config.channels.telegram)) {
-    config.channels.telegram = { ...DEFAULT_CONFIG.channels.telegram };
-  }
-  if (!isObject(config.channels.teams)) {
-    config.channels.teams = { ...DEFAULT_CONFIG.channels.teams };
-  }
-  if (!isObject(config.channels.miniApp)) {
-    config.channels.miniApp = { ...DEFAULT_CONFIG.channels.miniApp };
-  }
   config.channels.whatsapp.enabled = config.channels.whatsapp.enabled === true;
   config.channels.whatsapp.sessionDir = resolve(
     expandHome(config.channels.whatsapp.sessionDir || DEFAULT_CONFIG.channels.whatsapp.sessionDir)
