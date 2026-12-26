@@ -61,6 +61,7 @@ on, and the bot must be a member of that chat. **Blank means off, and then custo
 
 ## Enable
 1. Set the bot token, runtime address, staff chat and `PHOENIX_MINIAPP_ENABLED=true` on the host.
+   Every checked-in config leaves the mini app off, so this setting is what opens it.
    Set the **same** `PHOENIX_TELEGRAM_BOT_TOKEN` on the runtime. Without it the runtime refuses every request.
 2. Restart the bot. The log says `Mini App routes enabled` and `Staff alerts are on`.
 3. Do the checks below before sending customers to it.

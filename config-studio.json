@@ -15,7 +15,7 @@
       "enabled": false
     },
     "miniApp": {
-      "enabled": true,
+      "enabled": false,
       "allowedOrigin": "env:PHOENIX_MINIAPP_ALLOWED_ORIGIN"
     }
   },

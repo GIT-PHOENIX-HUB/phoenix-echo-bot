@@ -174,6 +174,12 @@ test('a blank staff chat or origin setting clears the one in the config file', a
   }
 });
 
+test('no checked-in config opens the Mini App to customers by itself', async () => {
+  for (const file of ['config-vps.json', 'config-studio.json', 'config.example.json']) {
+    assert.equal(JSON.parse(await text(file)).channels.miniApp.enabled, false, file);
+  }
+});
+
 test('WhatsApp inbound policy takes text, media and explicit group allowlisting', () => {
   assert.deepEqual(normalizeWhatsAppGroupIds('group-a@g.us, group-b@g.us, group-a@g.us'), [
     'group-a@g.us',
