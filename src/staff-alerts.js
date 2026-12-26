@@ -153,7 +153,9 @@ export class StaffAlerts {
   async attempt(batch, now) {
     const [{ alert }] = batch;
     for (const entry of batch) entry.sending = true;
-    for (let part = 0; part < (alert.cost || 1); part += 1) this.sentAt.push(now);
+    // One note for the batch, and one more Telegram message for every file in it.
+    const cost = (alert.cost || 1) + batch.slice(1).reduce((sum, entry) => sum + Math.max(0, (entry.alert.cost || 1) - 1), 0);
+    for (let part = 0; part < cost; part += 1) this.sentAt.push(now);
     if (alert.group) this.groups.set(alert.group, [...(this.groups.get(alert.group) || []), now]);
     let timer;
     try {

@@ -74,7 +74,7 @@
  * @typedef {MiniAppSubmissionBase & {
  *   type: 'service_request',
  *   category: string,
- *   urgency?: 'emergency'|'this_week'|'flexible',
+ *   urgency?: 'emergency'|'this_week'|'flexible'|'soon',  ('soon' is an older name for 'this_week', still accepted)
  *   property?: 'residential'|'commercial',
  *   address?: string,
  *   notes?: string,
@@ -108,7 +108,7 @@
  *   address?: string,
  *   notes?: string,
  *   preferredDate?: string,
- *   preferredTime?: ''|'morning'|'afternoon'
+ *   preferredTime?: ''|'any'|'morning'|'afternoon'
  * }} MaintenanceRequestSubmission
  */
 

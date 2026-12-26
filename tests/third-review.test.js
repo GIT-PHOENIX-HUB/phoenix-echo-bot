@@ -9,10 +9,11 @@ import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler } from '../src/channel-handlers.js';
 import { WhatsAppChannel } from '../src/channels/whatsapp.js';
 import { CustomerLimits } from '../src/customer-limits.js';
-import { createStaffDesk } from '../src/customer-messages.js';
+import { createStaffDesk, createStaffSender } from '../src/customer-messages.js';
 import { DANGER_LINE, dangerLevel, dangerLevelOfAll, IF_NOW, SAFETY_FIRST } from '../src/emergency.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
 import { formatStaffNote, formatStaffNotes } from '../src/miniapp-notify.js';
+import { StaffAlerts } from '../src/staff-alerts.js';
 import { signInitData, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -121,6 +122,52 @@ describe('staff copies past the hourly number', () => {
     await passToStaff({ channel: 'Telegram', chatId: '5', messageId: '2', what: PAST_LIMIT, text: 'the gas line is leaking' });
     assert.equal(sent[1].danger, true);
     assert.equal(sent[1].record.request.summaryOnly, undefined);
+  });
+});
+
+describe('files in a gathered staff note', () => {
+  const photo = (id) => ({ record: { reference: `PE-${id}`, request: { channel: 'Telegram', chatId: '5', messageId: String(id), what: 'photo', fileId: `f${id}`, summaryOnly: true } } });
+
+  test('every file in the note is copied to staff, not only the first, and a retry repeats nothing', async () => {
+    const notes = [];
+    const copied = [];
+    let failOn = '2';
+    const send = createStaffSender({
+      staffChatId: () => '99',
+      sendMessage: async (_chat, text) => { notes.push(text); },
+      forwardMessage: async (_to, _from, messageId) => {
+        if (messageId === failOn) { failOn = null; throw new Error('network'); }
+        copied.push(messageId);
+      }
+    });
+    const batch = [photo(1), photo(2), photo(3)];
+    await assert.rejects(send(batch[0], batch.slice(1)), /network/);
+    await send(batch[0], batch.slice(1));
+    assert.equal(notes.length, 1, 'one note');
+    assert.deepEqual(copied, ['1', '2', '3']);
+  });
+
+  test('a file Telegram refuses for good is reported, and the rest still go', async () => {
+    const notes = [];
+    const copied = [];
+    const send = createStaffSender({
+      staffChatId: () => '99',
+      sendMessage: async (_chat, text) => { notes.push(text); },
+      forwardMessage: async (_to, _from, messageId) => {
+        if (messageId === '1') throw Object.assign(new Error('gone'), { response: { statusCode: 400 } });
+        copied.push(messageId);
+      }
+    });
+    await send(photo(1), [photo(2)]);
+    assert.match(notes[1], /PE-1[\s\S]*could not be copied/);
+    assert.deepEqual(copied, ['2']);
+  });
+
+  test('a gathered note counts every Telegram message it takes against the limit', async () => {
+    const alerts = new StaffAlerts({ send: async () => {}, perMinute: () => 100 });
+    const entries = [1, 2, 3].map((id) => ({ alert: { id, cost: 2, group: 'g' }, attempts: 0, sending: false, finish() {} }));
+    await alerts.attempt(entries, Date.now());
+    assert.equal(alerts.sentAt.length, 4, 'one note and three files');
   });
 });
 

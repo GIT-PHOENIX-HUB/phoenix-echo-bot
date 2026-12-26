@@ -37,10 +37,9 @@ import { IntakeLedger } from './intake-ledger.js';
 import { IntakeStore } from './intake-store.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
-import { createMediaHandler, createStaffDesk } from './customer-messages.js';
+import { createMediaHandler, createStaffDesk, createStaffSender } from './customer-messages.js';
 import { DANGER_LINE, dangerLevel } from './emergency.js';
 import { OFFICE_PHONE } from './office.js';
-import { formatStaffNotes } from './miniapp-notify.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
 import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
@@ -231,24 +230,11 @@ function staffAlertProblem() {
 const staffAlerts = new StaffAlerts({
   problem: staffAlertProblem,
   perMinute: () => config.channels?.miniApp?.staffAlertsPerMinute,
-  send: async (alert, others = []) => {
-    const { record } = alert;
-    // A retry for the file alone must not repeat the note.
-    if (!alert.noteSent) await messageRouter.sendMessage('telegram', staffChatId(), formatStaffNotes([record, ...others.map((other) => other.record)]));
-    alert.noteSent = true;
-    const { channel, chatId, messageId, fileId } = record.request;
-    if (channel !== 'Telegram' || !fileId) return;
-    try {
-      await messageRouter.adapters.get('telegram').forwardMessage(staffChatId(), chatId, messageId);
-    } catch (error) {
-      logger.error('Customer file could not be copied to the staff chat', { reference: record.reference, error: error.message });
-      const status = error.response?.statusCode;
-      // Telegram refuses some copies for good, such as a message the customer deleted. Anything else is tried again.
-      if (status !== 400 && status !== 403) throw error;
-      await messageRouter.sendMessage('telegram', staffChatId(),
-        `Reference: ${record.reference}\nThe customer's ${record.request.what} could not be copied here. Please ask them for it.`);
-    }
-  }
+  send: createStaffSender({
+    staffChatId,
+    sendMessage: (chat, text) => messageRouter.sendMessage('telegram', chat, text),
+    forwardMessage: (...where) => messageRouter.adapters.get('telegram').forwardMessage(...where)
+  })
 });
 // One record for every way a customer request can arrive.
 const intakeLedger = new IntakeLedger({ store: new IntakeStore(WORKSPACE), alerts: staffAlerts });

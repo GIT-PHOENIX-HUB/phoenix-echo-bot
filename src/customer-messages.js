@@ -8,6 +8,7 @@
 import { PAST_LIMIT } from './alert-rules.js';
 import { DANGER_LINE, dangerLevel, dangerLevelOfAll, warningFor } from './emergency.js';
 import { getDefaultLogger } from './logger.js';
+import { formatStaffNotes } from './miniapp-notify.js';
 import { OFFICE_PHONE } from './office.js';
 
 const logger = getDefaultLogger();
@@ -102,5 +103,32 @@ export function createMediaHandler({ passToStaff, isOperator, staffChatId = () =
       if (already === outcome.ok && dangerLevelOfAll(message.text) === 'none') return null;
     }
     return mediaReply(outcome, message);
+  };
+}
+
+/**
+ * Sends one staff note for an alert and the others gathered with it, then copies every
+ * Telegram file among them. Throws when something should be tried again; what already
+ * went is remembered on each alert, so a retry repeats neither the note nor a copied file.
+ */
+export function createStaffSender({ staffChatId, sendMessage, forwardMessage }) {
+  return async (alert, others = []) => {
+    const batch = [alert, ...others];
+    if (!alert.noteSent) await sendMessage(staffChatId(), formatStaffNotes(batch.map((one) => one.record)));
+    for (const one of batch) one.noteSent = true;
+    for (const one of batch) {
+      const { channel, chatId, messageId, fileId, what } = one.record.request;
+      if (channel !== 'Telegram' || !fileId || one.fileSent) continue;
+      try {
+        await forwardMessage(staffChatId(), chatId, messageId);
+      } catch (error) {
+        logger.error('Customer file could not be copied to the staff chat', { reference: one.record.reference, error: error.message });
+        const status = error.response?.statusCode;
+        // Telegram refuses some copies for good, such as a message the customer deleted. Anything else is tried again.
+        if (status !== 400 && status !== 403) throw error;
+        await sendMessage(staffChatId(), `Reference: ${one.record.reference}\nThe customer's ${what} could not be copied here. Please ask them for it.`);
+      }
+      one.fileSent = true;
+    }
   };
 }
