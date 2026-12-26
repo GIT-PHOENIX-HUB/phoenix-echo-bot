@@ -338,16 +338,13 @@ export class SessionManager {
       // More aggressive: keep removing oldest messages until under token limit
       compacted = messages.slice();
       let tokens = this.calculateContextTokens(compacted);
-      let summarizedCount = 0;
 
       while (tokens > tokenLimit && compacted.length > keepCount) {
         // Remove oldest 25% of messages and replace with summary
         const removeCount = Math.max(1, Math.floor(compacted.length * 0.25));
-        const removed = compacted.slice(0, removeCount);
         const summary = this.createSummaryMessage(compacted, 0, removeCount);
         
         compacted = [summary, ...compacted.slice(removeCount)];
-        summarizedCount += removed.length;
         tokens = this.calculateContextTokens(compacted);
       }
     } else {

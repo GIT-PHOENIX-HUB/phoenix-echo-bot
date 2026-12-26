@@ -1,29 +1,43 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import { envelope } from './contracts/rest-contracts.js';
+
+// The only Mini App routes a customer can reach with a Telegram signature.
+const CUSTOMER_ROUTES = new Set(['/miniapp/submit', '/miniapp/chat']);
+
+// Express matches routes without caring about case or a trailing slash, so the
+// sign-in rule has to read paths the same way.
+function routeKey(path) {
+  return String(path || '').toLowerCase().replace(/(.)\/+$/, '$1');
+}
+
+export function isCustomerRoute(path) {
+  return CUSTOMER_ROUTES.has(routeKey(path));
+}
 
 export function hasIndependentAuthentication(
   method,
   path,
   {
     teamsRouteEnabled = false,
-    miniAppSubmitEnabled = false,
-    miniAppSubmitAuthenticated = false
+    miniAppEnabled = false,
+    miniAppAuthenticated = false
   } = {}
 ) {
   const normalizedMethod = String(method || '').toUpperCase();
-  const normalizedPath = String(path || '');
+  const normalizedPath = routeKey(path);
 
   if (teamsRouteEnabled && normalizedMethod === 'POST' && normalizedPath === '/messages') {
     return true;
   }
 
   if (
-    miniAppSubmitEnabled
-    && normalizedPath === '/miniapp/submit'
+    miniAppEnabled
+    && CUSTOMER_ROUTES.has(normalizedPath)
   ) {
     if (normalizedMethod === 'OPTIONS') {
       return true;
     }
-    if (normalizedMethod === 'POST' && miniAppSubmitAuthenticated) {
+    if (normalizedMethod === 'POST' && miniAppAuthenticated) {
       return true;
     }
   }
@@ -72,4 +86,56 @@ export function validateTelegramInitData(
   const calculated = createHmac('sha256', secret).update(dataCheckString).digest();
   const provided = Buffer.from(hash, 'hex');
   return provided.length === calculated.length && timingSafeEqual(provided, calculated);
+}
+
+/** The signed-in Telegram user, or null. Call only on data that passed validation. */
+export function telegramUserFrom(initData) {
+  try {
+    const user = JSON.parse(new URLSearchParams(initData).get('user') || '');
+    return user?.id ? { id: String(user.id) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sign-in for every /api route: Teams signs its own webhook, customers carry a
+ * Telegram signature, everything else needs the gateway token.
+ */
+export function createApiAuthMiddleware({
+  teamsRouteEnabled,
+  miniAppEnabled,
+  botToken,
+  isGatewayTokenRequired,
+  hasValidGatewayToken,
+  onReject = () => {}
+}) {
+  return (req, res, next) => {
+    const customerRoute = miniAppEnabled && isCustomerRoute(req.path);
+    const initData = req.get('X-Telegram-Init-Data') || '';
+    const miniAppAuthenticated = customerRoute
+      && req.method === 'POST'
+      && validateTelegramInitData(initData, botToken);
+    if (miniAppAuthenticated) req.telegramUser = telegramUserFrom(initData);
+
+    if (hasIndependentAuthentication(req.method, req.path, {
+      teamsRouteEnabled,
+      miniAppEnabled,
+      miniAppAuthenticated
+    })) {
+      return next();
+    }
+    if (isGatewayTokenRequired() ? hasValidGatewayToken(req) : !customerRoute) {
+      return next();
+    }
+
+    onReject(req, customerRoute ? 'miniapp_init_data_reject' : 'gateway_auth_reject');
+    return res.status(401).json(envelope({
+      success: false,
+      error: customerRoute
+        ? 'Valid Telegram init data is required'
+        : 'Unauthorized: invalid gateway token',
+      requestId: req.requestId
+    }));
+  };
 }

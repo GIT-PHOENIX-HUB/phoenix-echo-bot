@@ -16,20 +16,17 @@ function commandName(text) {
 
 function commandPayload(command, firstName, miniAppUrl) {
   const name = firstName || 'there';
-  const keyboard = (label, startApp) => {
-    const url = new URL(miniAppUrl);
-    url.searchParams.set('startapp', startApp);
-    return {
-      reply_markup: {
-        keyboard: [[{
-          text: label,
-          web_app: { url: url.toString() }
-        }]],
-        resize_keyboard: true,
-        one_time_keyboard: true
-      }
-    };
-  };
+  // Inline buttons on purpose. An app opened from a reply-keyboard button gets
+  // no signed init data, so it could neither submit through the gateway nor chat.
+  const buttons = (...choices) => ({
+    reply_markup: {
+      inline_keyboard: choices.map(([label, startApp]) => {
+        const url = new URL(miniAppUrl);
+        url.searchParams.set('startapp', startApp);
+        return [{ text: label, web_app: { url: url.toString() } }];
+      })
+    }
+  });
   const unavailable = {
     text: 'The Phoenix Electric Mini App is temporarily unavailable. Please try again later.',
     options: {}
@@ -45,21 +42,21 @@ function commandPayload(command, firstName, miniAppUrl) {
     if (!miniAppUrl) return unavailable;
     return {
       text: `Hi ${name}. Open the Generac sizing tool below.`,
-      options: keyboard('Size My Generator', 'generator')
+      options: buttons(['Size My Generator', 'generator'])
     };
   }
   if (command === '/maintenance' || command === '/maint') {
     if (!miniAppUrl) return unavailable;
     return {
       text: `Hi ${name}. Open the generator maintenance request below.`,
-      options: keyboard('Book Maintenance', 'maintenance')
+      options: buttons(['Book Maintenance', 'maintenance'])
     };
   }
   if (command === '/service') {
     if (!miniAppUrl) return unavailable;
     return {
       text: `Hi ${name}. Open a Phoenix Electric service request below.`,
-      options: keyboard('Request Service', 'service')
+      options: buttons(['Request Service', 'service'])
     };
   }
   if (command === '/help' || command === '/support') {
@@ -71,7 +68,12 @@ function commandPayload(command, firstName, miniAppUrl) {
   if (!miniAppUrl) return unavailable;
   return {
     text: `Welcome to Phoenix Electric, ${name}. Choose a service below.`,
-    options: keyboard('Open Phoenix Electric', 'service')
+    options: buttons(
+      ['Request Service', 'service'],
+      ['Size My Generator', 'generator'],
+      ['Generator Maintenance', 'maintenance'],
+      ['Ask a Question', 'question']
+    )
   };
 }
 

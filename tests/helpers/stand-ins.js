@@ -1,0 +1,188 @@
+/**
+ * Stand-ins for everything the bot talks to. Nothing here reaches a real
+ * service, a real customer or a real phone.
+ */
+import { createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdtemp } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const BOT_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+export const TEST_BOT_TOKEN = '1234567890:stand-in-bot-token';
+export const TEST_GATEWAY_TOKEN = 'stand-in-gateway-token';
+export const TEST_RUNTIME_TOKEN = 'stand-in-runtime-token';
+
+/** Sign Telegram init data the way Telegram does, for a made-up customer. */
+export function signInitData({
+  botToken = TEST_BOT_TOKEN,
+  user = { id: 1001, first_name: 'Test', username: 'test_customer' },
+  authDate = Math.floor(Date.now() / 1000)
+} = {}) {
+  const values = new URLSearchParams({
+    auth_date: String(authDate),
+    query_id: 'stand-in-query',
+    user: JSON.stringify(user)
+  });
+  const check = [...values.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}=${value}`)
+    .join('\n');
+  const secret = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  values.set('hash', createHmac('sha256', secret).update(check).digest('hex'));
+  return values.toString();
+}
+
+function readJson(req) {
+  return new Promise((resolveBody) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      try {
+        resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        resolveBody(null);
+      }
+    });
+  });
+}
+
+async function listen(server) {
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  return server.address().port;
+}
+
+function closer(server) {
+  return () => new Promise((done) => {
+    server.closeAllConnections();
+    server.close(done);
+  });
+}
+
+/**
+ * Stand-in for the Phoenix runtime intake. The real runtime lives in another
+ * repository; this copies the request shapes documented in src/miniapp-routes.js.
+ * `mode` can be 'ok', 'down' (500), 'reject' (422) or 'hang'.
+ */
+export async function startStandInRuntime() {
+  const state = { mode: 'ok', requests: [] };
+  const required = {
+    '/v1/intake/service-request': ['category', 'urgency', 'property_type', 'name', 'phone'],
+    '/v1/intake/generator-lead': ['sqft', 'load_watts', 'coverage', 'name', 'phone'],
+    '/v1/intake/size': ['sqft', 'load_watts', 'coverage'],
+    '/v1/intake/maintenance': ['service_key', 'name', 'phone']
+  };
+  const server = createServer(async (req, res) => {
+    const body = await readJson(req);
+    state.requests.push({ url: req.url, headers: req.headers, body });
+    const reply = (status, payload) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    if (state.mode === 'hang') return;
+    if (state.mode === 'down') return reply(500, { error: 'stand-in runtime is down' });
+    if (state.mode === 'reject') return reply(422, { error: 'private runtime detail' });
+    const fields = required[req.url];
+    if (!fields) return reply(404, { error: 'no such intake' });
+    if (!req.headers['x-telegram-init-data']) return reply(401, { error: 'no init data' });
+    const missing = fields.filter((key) => body?.[key] === undefined || body[key] === '');
+    if (missing.length > 0) return reply(422, { error: `missing ${missing.join(', ')}` });
+    return reply(200, {
+      receipt_id: `R-${state.requests.length}`,
+      status: 'accepted',
+      internal_note: 'must never reach the customer'
+    });
+  });
+  const port = await listen(server);
+  return { state, url: `http://127.0.0.1:${port}`, close: closer(server) };
+}
+
+/** Stand-in for the AI model. Records what it was sent and answers a fixed line. */
+export async function startStandInModel() {
+  const state = { mode: 'ok', requests: [] };
+  const server = createServer(async (req, res) => {
+    const body = await readJson(req);
+    state.requests.push(body);
+    if (state.mode === 'down') {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'secret model detail' } }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      id: 'msg_stand_in',
+      type: 'message',
+      role: 'assistant',
+      model: 'stand-in',
+      content: [{ type: 'text', text: 'Stand-in answer: yes, we install EV chargers.' }],
+      stop_reason: 'end_turn',
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 }
+    }));
+  });
+  const port = await listen(server);
+  return { state, url: `http://127.0.0.1:${port}`, close: closer(server) };
+}
+
+async function freePort() {
+  const server = createServer();
+  const port = await listen(server);
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+/** Start the real gateway (src/index.js) pointed only at stand-ins. */
+export async function startGateway({ runtimeUrl, modelUrl, env = {}, workspace } = {}) {
+  const port = await freePort();
+  const dir = workspace || await mkdtemp(join(tmpdir(), 'phoenix-echo-test-'));
+  const child = spawn(process.execPath, [join(BOT_ROOT, 'src/index.js')], {
+    cwd: BOT_ROOT,
+    // A clean environment: no real token on the host can leak into a test.
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      PHOENIX_CONFIG_PATH: join(dir, 'no-config.json'),
+      PHOENIX_WORKSPACE: dir,
+      PHOENIX_PORT: String(port),
+      PHOENIX_LOG_FILE: join(dir, 'gateway.log'),
+      PHOENIX_GATEWAY_TOKEN: TEST_GATEWAY_TOKEN,
+      PHOENIX_TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+      PHOENIX_MINIAPP_ENABLED: 'true',
+      PHOENIX_RUNTIME_URL: runtimeUrl,
+      PHOENIX_RUNTIME_TOKEN: TEST_RUNTIME_TOKEN,
+      PHOENIX_RUNTIME_TIMEOUT_MS: '700',
+      PHOENIX_MODEL_RETRIES: '0',
+      ANTHROPIC_AUTH_TOKEN: 'stand-in-model-token',
+      ANTHROPIC_BASE_URL: modelUrl || 'http://127.0.0.1:9',
+      ...env
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const url = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`gateway exited early:\n${output}`);
+    try {
+      if ((await fetch(`${url}/health`)).ok) break;
+    } catch { /* still starting */ }
+    if (Date.now() > deadline) {
+      child.kill('SIGKILL');
+      throw new Error(`gateway did not start:\n${output}`);
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return {
+    url,
+    workspace: dir,
+    output: () => output,
+    close: () => new Promise((done) => {
+      if (child.exitCode !== null) return done();
+      child.once('exit', done);
+      child.kill('SIGTERM');
+    })
+  };
+}

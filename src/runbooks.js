@@ -72,13 +72,13 @@ function parseRunbookSection(markdown) {
       break;
     }
 
-    const accountMatch = line.match(/^\*\*(.+?)\:\*\*$/);
+    const accountMatch = line.match(/^\*\*(.+?):\*\*$/);
     if (accountMatch) {
       account = accountMatch[1].trim();
       continue;
     }
 
-    const bulletMatch = line.match(/^\-\s+(.+)$/);
+    const bulletMatch = line.match(/^-\s+(.+)$/);
     if (!bulletMatch) {
       continue;
     }

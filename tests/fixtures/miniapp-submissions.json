@@ -1,0 +1,43 @@
+{
+  "about": "Exactly what the mini app sends for each form, with made-up customers. The same file is kept in phoenix-electric-miniapp at contract/submissions.json, where a test fills in the real screens and checks the result against it. Change both together.",
+  "service_request": {
+    "submissionId": "11111111-1111-4111-8111-111111111111",
+    "type": "service_request",
+    "category": "panels",
+    "urgency": "this_week",
+    "property": "commercial",
+    "name": "Test Customer",
+    "phone": "(720) 555-0123",
+    "address": "100 Example St, Denver",
+    "notes": "Panel hums at night",
+    "location": null
+  },
+  "generator_lead": {
+    "submissionId": "22222222-2222-4222-8222-222222222222",
+    "type": "generator_lead",
+    "name": "Test Customer",
+    "phone": "(720) 555-0123",
+    "sqft": 2000,
+    "totalLoadWatts": 5300,
+    "requiredKW": 6,
+    "coverage": "managed",
+    "circuits": ["Central AC (3-ton)", "Refrigerator"],
+    "recommended": "7kW Guardian",
+    "recommendedKW": 7,
+    "alternative": "10kW Guardian",
+    "exceedsTool": false
+  },
+  "maintenance_request": {
+    "submissionId": "33333333-3333-4333-8333-333333333333",
+    "type": "maintenance_request",
+    "service": "Annual Maintenance Service",
+    "serviceCode": "GEN_MAINT",
+    "name": "Test Customer",
+    "phone": "(720) 555-0123",
+    "generatorModel": "Guardian 22kW",
+    "address": "100 Example St, Denver",
+    "notes": "Gate code needed, please call first",
+    "preferredDate": "2030-06-03",
+    "preferredTime": "morning"
+  }
+}

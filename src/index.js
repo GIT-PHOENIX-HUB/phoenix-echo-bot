@@ -18,7 +18,6 @@ import { createServer } from 'http';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { existsSync } from 'fs';
 import { readdir, stat } from 'fs/promises';
-import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { SessionManager } from './session.js';
@@ -33,13 +32,13 @@ import { TeamsAdapter } from './adapters/teams-adapter.js';
 import { TelegramAdapter } from './adapters/telegram-adapter.js';
 import { createWhatsAppChannel } from './channels/whatsapp.js';
 import { CronScheduler, createOvernightIntelJobs } from './cron.js';
-import { registerMiniAppRoutes } from './miniapp-routes.js';
 import { persistTelegramMiniAppFallback } from './miniapp-fallback.js';
-import {
-  enabledMiniAppLaunchUrl,
-  hasIndependentAuthentication,
-  validateTelegramInitData
-} from './http-auth.js';
+import { formatIntakeNotification } from './miniapp-notify.js';
+import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
+import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
+import { createTelegramMessageHandler, createWhatsAppMessageHandler } from './channel-handlers.js';
+import { CUSTOMER_PROMPT, recentCustomerHistory } from './customer-prompt.js';
+import { envelope } from './contracts/rest-contracts.js';
 import { loadRunbookOverview } from './runbooks.js';
 import { getBrainBlueprint, updateBrainChecklistStep } from './brain-blueprint.js';
 
@@ -144,13 +143,6 @@ function logEvent(level, event, meta = {}) {
   }
 }
 
-function expandHome(inputPath) {
-  if (!inputPath) return inputPath;
-  if (inputPath === '~') return homedir();
-  if (inputPath.startsWith('~/')) return resolve(homedir(), inputPath.slice(2));
-  return inputPath;
-}
-
 function safeTokenEquals(provided, expected) {
   const left = Buffer.from(String(provided || ''));
   const right = Buffer.from(String(expected || ''));
@@ -220,23 +212,29 @@ configureToolRuntime({
 const messageRouter = new MessageRouter();
 const miniAppConfig = config.channels?.miniApp || { enabled: false, allowedOrigin: '' };
 
+/**
+ * Tell staff about an accepted Mini App request. Off until an operator sets
+ * channels.miniApp.notifyChatId. The customer's request is already safe by the
+ * time this runs, so a failure is logged and never shown to the customer.
+ */
+async function notifyStaff(data, receipt) {
+  const chatId = config.channels?.miniApp?.notifyChatId;
+  if (!chatId) return;
+  try {
+    await messageRouter.sendMessage('telegram', chatId, formatIntakeNotification(data, receipt));
+  } catch (error) {
+    logger.error('MiniApp staff note could not be sent', { error: error.message });
+  }
+}
+
 // Initialize WhatsApp adapter if configured.
 const whatsappConfig = config.channels?.whatsapp || { enabled: false };
 if (whatsappConfig.enabled) {
   try {
-    const whatsappChannel = createWhatsAppChannel(whatsappConfig, async (message) => {
-      const sessionId = `whatsapp-${message.chatId}`;
-      const response = await handleMessage(sessionId, message.body, {
-        source: 'whatsapp',
-        from: message.fromName,
-        chatId: message.chatId,
-        isGroup: message.isGroup
-      });
-      if (message.reply) {
-        await message.reply(response);
-      }
-      return response;
-    });
+    const whatsappChannel = createWhatsAppChannel(
+      whatsappConfig,
+      createWhatsAppMessageHandler(handleMessage, whatsappConfig)
+    );
     messageRouter.registerAdapter('whatsapp', whatsappChannel);
     logger.info('WhatsApp channel initialized and registered');
   } catch (error) {
@@ -280,16 +278,13 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       ),
       whisperApiKey: process.env.OPENAI_API_KEY || telegramConfig.whisperApiKey,
       whisperModel: telegramConfig.whisperModel || 'whisper-1'
-    }, async (message) => {
-      const sessionId = `telegram-${message.chatId}`;
-      const response = await handleMessage(sessionId, message.text, {
-        source: 'telegram', from: message.fromName, chatId: message.chatId, messageType: message.messageType
-      });
-      if (message.reply) await message.reply(response);
-      return response;
-    }, {
+    }, createTelegramMessageHandler(handleMessage, telegramConfig), {
       webAppDataHandler: miniAppConfig.enabled
-        ? async (message) => persistTelegramMiniAppFallback(sessionManager, message)
+        ? async (message) => {
+            const saved = await persistTelegramMiniAppFallback(sessionManager, message);
+            await notifyStaff(JSON.parse(message.data), {});
+            return saved;
+          }
         : null
     });
     messageRouter.registerAdapter('telegram', telegramAdapter);
@@ -356,6 +351,14 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '1mb' }));
+app.use((error, req, res, next) => {
+  if (error?.type !== 'entity.parse.failed' && error?.type !== 'entity.too.large') return next(error);
+  return res.status(error.status).json(envelope({
+    success: false,
+    error: error.status === 413 ? 'Request body is too large' : 'Request body is not valid JSON',
+    requestId: req.requestId
+  }));
+});
 app.use(express.static(join(PROJECT_ROOT, 'public')));
 
 // Rate limiting (protects AI spend + reduces abuse). WebSocket message-rate should be handled separately.
@@ -375,57 +378,28 @@ const chatLimiter = rateLimit({
   message: { error: 'Too many chat messages, please try again later' }
 });
 
+// Before the limiters and sign-in, so the app can read a 401 or 429 from another origin.
+const miniAppCors = createMiniAppCors(() => config.channels?.miniApp || miniAppConfig);
+if (miniAppConfig.enabled) {
+  app.use(['/api/miniapp/submit', '/api/miniapp/chat'], miniAppCors);
+}
 app.use('/api', generalApiLimiter);
-app.use('/api/chat', chatLimiter);
+app.use(['/api/chat', '/api/miniapp/chat'], chatLimiter);
 const teamsRouteHandler = teamsAdapter ? teamsAdapter.createRouteHandler() : null;
 
-app.use('/api', (req, res, next) => {
-  const isMiniAppSubmit = (
-    miniAppConfig.enabled
-    && req.method === 'POST'
-    && req.path === '/miniapp/submit'
-  );
-  const miniAppSubmitAuthenticated = isMiniAppSubmit && validateTelegramInitData(
-    req.get('X-Telegram-Init-Data') || '',
-    telegramConfig.botToken
-  );
-  if (hasIndependentAuthentication(req.method, req.path, {
-    teamsRouteEnabled: Boolean(teamsRouteHandler),
-    miniAppSubmitEnabled: miniAppConfig.enabled,
-    miniAppSubmitAuthenticated
-  })) {
-    return next();
-  }
-
-  if (isMiniAppSubmit && !isGatewayTokenRequired()) {
-    logEvent('warn', 'miniapp_init_data_reject', {
-      requestId: req.requestId,
-      remote: req.socket?.remoteAddress || null
-    });
-    return res.status(401).json({
-      error: 'Valid Telegram init data is required',
-      requestId: req.requestId
-    });
-  }
-
-  if (!isGatewayTokenRequired()) {
-    return next();
-  }
-  const token = extractGatewayToken(req);
-  if (!safeTokenEquals(token, getGatewayToken())) {
-    logEvent('warn', 'gateway_auth_reject', {
-      requestId: req.requestId,
-      path: req.path,
-      method: req.method,
-      remote: req.socket?.remoteAddress || null
-    });
-    return res.status(401).json({
-      error: 'Unauthorized: invalid gateway token',
-      requestId: req.requestId
-    });
-  }
-  return next();
-});
+app.use('/api', createApiAuthMiddleware({
+  teamsRouteEnabled: Boolean(teamsRouteHandler),
+  miniAppEnabled: miniAppConfig.enabled,
+  botToken: telegramConfig.botToken,
+  isGatewayTokenRequired,
+  hasValidGatewayToken: (req) => safeTokenEquals(extractGatewayToken(req), getGatewayToken()),
+  onReject: (req, event) => logEvent('warn', event, {
+    requestId: req.requestId,
+    path: req.path,
+    method: req.method,
+    remote: req.socket?.remoteAddress || null
+  })
+}));
 
 // Health check
 app.get('/health', async (req, res) => {
@@ -472,6 +446,7 @@ if (miniAppConfig.enabled) {
     pluginManager: null,
     persistence: sessionManager,
     runtime: () => config.runtime,
+    notify: notifyStaff,
     miniApp: () => config.channels?.miniApp || miniAppConfig
   });
   logger.info('Mini App routes enabled', {
@@ -1326,11 +1301,12 @@ async function handleMessage(sessionId, userMessage, context = {}) {
   const safeSessionId = normalizeSessionId(sessionId);
   activeSessionIds.add(safeSessionId);
   const requestId = context.requestId || randomUUID();
+  const isCustomer = context.audience === 'customer';
   logEvent('info', 'message_received', {
     requestId,
     sessionId: safeSessionId,
     channel: context.channel || 'unknown',
-    preview: userMessage.substring(0, 100)
+    preview: isCustomer ? '(customer message)' : userMessage.substring(0, 100)
   });
 
   // Load prior conversation state and keep conversational turns (including tool turns).
@@ -1344,19 +1320,20 @@ async function handleMessage(sessionId, userMessage, context = {}) {
   await sessionManager.append(safeSessionId, userEntry);
 
   try {
-    const systemPrompt = await loadSystemPrompt(WORKSPACE);
+    // Customers never get the private workspace prompt or tools that act on this host.
+    const systemPrompt = isCustomer ? CUSTOMER_PROMPT : await loadSystemPrompt(WORKSPACE);
     const agent = new AgentRunner({
       clientOptions: authConfig.clientOptions,
       systemPrompt,
-      tools,
-      executeToolCall,
+      tools: isCustomer ? [] : tools,
+      executeToolCall: isCustomer ? null : executeToolCall,
       model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929',
       maxRequestRetries: Number(process.env.PHOENIX_MODEL_RETRIES || 3),
       retryBaseDelayMs: Number(process.env.PHOENIX_MODEL_RETRY_BASE_MS || 500),
       logger: (level, event, meta) => logEvent(level, event, { requestId, sessionId: safeSessionId, ...meta })
     });
 
-    const result = await agent.run(history, { requestId });
+    const result = await agent.run(isCustomer ? recentCustomerHistory(history) : history, { requestId });
     const response = typeof result === 'string' ? result : String(result?.text || '');
     const generatedTurns =
       typeof result === 'object' && Array.isArray(result?.generatedTurns) && result.generatedTurns.length > 0
@@ -1380,11 +1357,16 @@ async function handleMessage(sessionId, userMessage, context = {}) {
     logEvent('info', 'message_completed', {
       requestId,
       sessionId: safeSessionId,
-      preview: response.substring(0, 100)
+      preview: isCustomer ? '(customer reply)' : response.substring(0, 100)
     });
     return response;
   } catch (error) {
     const friendly = buildFriendlyErrorMessage(error);
+    if (isCustomer) {
+      // The operator wording names internals. Let the channel say it failed.
+      logEvent('error', 'message_failed', { requestId, sessionId: safeSessionId, message: friendly });
+      throw new Error('Customer assistant is unavailable', { cause: error });
+    }
     const assistantErrorEntry = {
       role: 'assistant',
       content: friendly,

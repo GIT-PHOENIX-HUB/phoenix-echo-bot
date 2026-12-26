@@ -326,7 +326,7 @@ export class CronScheduler {
       activeJobs: this.jobs.size
     });
 
-    for (const [jobId, job] of this.jobs) {
+    for (const job of this.jobs.values()) {
       if (job.scheduled) {
         job.scheduled.cancel();
       }

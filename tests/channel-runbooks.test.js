@@ -23,10 +23,10 @@ test('channel flags control WhatsApp startup and Mini App route registration', a
 
   assert.match(source, /import \{ createWhatsAppChannel \} from '\.\/channels\/whatsapp\.js';/);
   assert.match(source, /if \(whatsappConfig\.enabled\)/);
-  assert.match(source, /const whatsappChannel = createWhatsAppChannel\(whatsappConfig/);
-  assert.doesNotMatch(source, /await createWhatsAppChannel\(whatsappConfig/);
+  assert.match(source, /const whatsappChannel = createWhatsAppChannel\(\s*whatsappConfig/);
+  assert.doesNotMatch(source, /await createWhatsAppChannel\(/);
   assert.match(source, /messageRouter\.registerAdapter\('whatsapp', whatsappChannel\)/);
-  assert.match(source, /handleMessage\(sessionId, message\.body,/);
+  assert.match(source, /createWhatsAppMessageHandler\(handleMessage, whatsappConfig\)/);
 
   assert.match(source, /if \(miniAppConfig\.enabled\)/);
   assert.match(source, /registerMiniAppRoutes\(app,/);

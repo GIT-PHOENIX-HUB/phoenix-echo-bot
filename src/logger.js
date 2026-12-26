@@ -38,7 +38,6 @@ class Logger {
     if (!this.logFile) return null;
     
     const date = this.getCurrentDate();
-    const dir = dirname(this.logFile);
     const base = this.logFile.replace(/\.log$/, '');
     return `${base}-${date}.log`;
   }

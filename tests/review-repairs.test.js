@@ -22,25 +22,31 @@ import {
 test('only independently authenticated endpoints bypass the gateway token', () => {
   const enabled = {
     teamsRouteEnabled: true,
-    miniAppSubmitEnabled: true,
-    miniAppSubmitAuthenticated: true
+    miniAppEnabled: true,
+    miniAppAuthenticated: true
   };
   assert.equal(hasIndependentAuthentication('POST', '/messages', enabled), true);
   assert.equal(hasIndependentAuthentication('POST', '/miniapp/submit', enabled), true);
   assert.equal(hasIndependentAuthentication('OPTIONS', '/miniapp/submit', enabled), true);
   assert.equal(hasIndependentAuthentication('GET', '/miniapp/submit', enabled), false);
-  assert.equal(hasIndependentAuthentication('POST', '/miniapp/chat', enabled), false);
+  assert.equal(hasIndependentAuthentication('POST', '/miniapp/chat', enabled), true);
+  // Express matches these spellings too, so the rule must as well.
+  assert.equal(hasIndependentAuthentication('POST', '/miniapp/submit/', enabled), true);
+  assert.equal(hasIndependentAuthentication('POST', '/MiniApp/Submit', enabled), true);
+  assert.equal(hasIndependentAuthentication('POST', '/miniapp/submit/extra', enabled), false);
+  assert.equal(hasIndependentAuthentication('POST', '/miniapp/quotes', enabled), false);
+  assert.equal(hasIndependentAuthentication('POST', '/miniapp/chat', { ...enabled, miniAppAuthenticated: false }), false);
   assert.equal(
     hasIndependentAuthentication('POST', '/miniapp/submit', {
       ...enabled,
-      miniAppSubmitAuthenticated: false
+      miniAppAuthenticated: false
     }),
     false
   );
   assert.equal(
     hasIndependentAuthentication('POST', '/miniapp/submit', {
       ...enabled,
-      miniAppSubmitEnabled: false
+      miniAppEnabled: false
     }),
     false
   );
@@ -318,6 +324,7 @@ test('configured Mini App CORS allows only one absolute HTTP(S) origin', () => {
     }
   };
   routes['OPTIONS /api/miniapp/submit']({
+    method: 'OPTIONS',
     requestId: 'req',
     get(name) {
       return name === 'Origin' ? 'https://miniapp.example' : '';
@@ -339,6 +346,7 @@ test('configured Mini App CORS allows only one absolute HTTP(S) origin', () => {
     setHeader() {}
   };
   routes['OPTIONS /api/miniapp/submit']({
+    method: 'OPTIONS',
     requestId: 'req-2',
     get(name) {
       return name === 'Origin' ? 'https://attacker.example' : '';
@@ -382,6 +390,7 @@ test('blank Mini App allowlist permits only the request same-origin and reloads 
     }
   });
   const request = (origin) => ({
+    method: 'OPTIONS',
     protocol: 'https',
     requestId: 'req',
     get(name) {
@@ -470,7 +479,7 @@ test('registered submit route forwards a translated request across the live HTTP
       category: 'panel',
       property: 'commercial',
       name: 'Customer',
-      phone: '555'
+      phone: '(720) 555-0123'
     })
   });
 
@@ -504,7 +513,7 @@ test('Telegram sendData fallback is normalized and appended durably', async () =
   assert.equal(result.type, 'maintenance_request');
   assert.equal(writes.length, 1);
   assert.equal(writes[0].entry.type, 'miniapp_fallback');
-  assert.match(writes[0].entry.content, /\"service_key\":\"battery\"/);
+  assert.match(writes[0].entry.content, /"service_key":"battery"/);
   await assert.rejects(
     persistTelegramMiniAppFallback({ append: async () => {} }, {
       data: 'not-json',

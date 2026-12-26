@@ -7,7 +7,7 @@
 
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
-const { BotFrameworkAdapter, TurnContext, ActivityTypes } = require('botbuilder');
+const { BotFrameworkAdapter, ActivityTypes } = require('botbuilder');
 import { getDefaultLogger } from '../logger.js';
 
 const logger = getDefaultLogger();

@@ -20,11 +20,6 @@ const logger = getDefaultLogger().child({ component: 'echo-persistence' });
  */
 const MAX_USER_MEMORY_ENTRIES = 200;
 
-/**
- * Maximum context entries per channel before pruning
- */
-const MAX_CHANNEL_STATE_ENTRIES = 100;
-
 export class EchoPersistence {
   /**
    * @param {string} workspace - Workspace root directory

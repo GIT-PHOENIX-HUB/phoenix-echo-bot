@@ -6,17 +6,11 @@
 
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
+import { DuplicateMismatchError, IntakeLedger } from './intake-ledger.js';
+import { detailsNotInRuntime } from './miniapp-notify.js';
+import { MAINTENANCE_SERVICE_KEYS, validateMiniAppSubmission } from './miniapp-validate.js';
 
 const logger = getDefaultLogger();
-
-const MAINTENANCE_SERVICE_KEYS = {
-  GEN_MAINT: 'annual',
-  GEN_BATT: 'battery',
-  GEN_WIFI: 'wifi',
-  GEN_LOAD_SHED: 'load-shed',
-  GEN_WARRANTY_EXT: 'warranty',
-  GEN_REPAIR: 'repair'
-};
 
 function normalizedType(value) {
   return String(value || '').trim().toLowerCase().replaceAll('-', '_');
@@ -38,6 +32,22 @@ function generatorCoverage(value) {
   return coverage;
 }
 
+// 'soon' is what older copies of the app sent for "This Week".
+function runtimeUrgency(value) {
+  const urgency = String(value || 'flexible');
+  return urgency === 'soon' ? 'this_week' : urgency;
+}
+
+// A shared location stands in for the address only when none was typed.
+function serviceAddress(data) {
+  const typed = String(data?.address || '').trim();
+  if (typed) return typed;
+  const { lat, lng } = data?.location || {};
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return `GPS ${lat}, ${lng}`;
+}
+
 export function normalizeMiniAppSubmission(data) {
   const type = normalizedType(data?.type);
   if (type === 'service_request') {
@@ -46,12 +56,12 @@ export function normalizeMiniAppSubmission(data) {
       path: '/v1/intake/service-request',
       body: {
         category: String(data?.category || ''),
-        urgency: String(data?.urgency || 'flexible'),
+        urgency: runtimeUrgency(data?.urgency),
         property_type: String(data?.property_type || data?.property || 'residential'),
         description: String(data?.description || data?.notes || '') || null,
         name: String(data?.name || ''),
         phone: String(data?.phone || ''),
-        address: String(data?.address || '') || null
+        address: serviceAddress(data)
       }
     };
   }
@@ -121,11 +131,11 @@ function applySubmissionCors(req, res, allowedOrigin) {
     : '';
   const effectiveOrigin = allowedOrigin || sameOrigin;
   if (!effectiveOrigin || requestOrigin !== effectiveOrigin) {
-    res.status(403).json({
+    res.status(403).json(envelope({
       success: false,
       error: 'Mini App origin is not allowed',
       requestId: req.requestId
-    });
+    }));
     return false;
   }
   res.setHeader('Access-Control-Allow-Origin', effectiveOrigin);
@@ -167,6 +177,7 @@ export async function forwardMiniAppSubmission(data, context = {}) {
     runtime,
     initData = '',
     requestId = '',
+    idempotencyKey = '',
     signal,
     fetchImpl = fetch
   } = context;
@@ -212,6 +223,7 @@ export async function forwardMiniAppSubmission(data, context = {}) {
   if (normalizedInitData) headers['X-Telegram-Init-Data'] = normalizedInitData;
   if (requestId) headers['X-Request-Id'] = String(requestId);
   if (token) headers['X-Phoenix-Token'] = token;
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
   try {
     const upstream = await fetchImpl(`${baseUrl}${normalized.path}`, {
@@ -274,6 +286,37 @@ export async function forwardMiniAppSubmission(data, context = {}) {
   }
 }
 
+/** Apply the one-allowed-origin rule and answer preflights. */
+export function createMiniAppCors(currentMiniApp) {
+  return (req, res, next) => {
+    let allowed;
+    try {
+      allowed = applySubmissionCors(req, res, configuredMiniAppOrigin(currentMiniApp()?.allowedOrigin));
+    } catch (error) {
+      logger.error('MiniApp CORS configuration invalid', {
+        error: error.message,
+        requestId: req.requestId
+      });
+      return res.status(503).json(envelope({
+        success: false,
+        error: 'Mini App origin configuration is invalid',
+        requestId: req.requestId
+      }));
+    }
+    if (!allowed) return undefined;
+    if (req.method !== 'OPTIONS') return next();
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, X-Telegram-Init-Data, X-Request-Id'
+    );
+    return res.status(204).end();
+  };
+}
+
+const SUBMISSION_ID = /^[\w-]{8,64}$/;
+const MAX_QUESTION_LENGTH = 1000;
+
 export function registerMiniAppRoutes(app, deps = {}) {
   const {
     handleMessage,
@@ -281,126 +324,124 @@ export function registerMiniAppRoutes(app, deps = {}) {
     persistence,
     runtime,
     miniApp = {},
+    notify = null,
     fetchImpl = fetch
   } = deps;
+  const ledger = new IntakeLedger({ persistence });
+  const refuse = (req, res, status, error, data = null) => res.status(status).json(envelope({
+    success: false,
+    data,
+    error,
+    requestId: req.requestId
+  }));
   const currentRuntime = () => (typeof runtime === 'function' ? runtime() : runtime);
 
-  const currentAllowedOrigin = () => {
-    const current = typeof miniApp === 'function' ? miniApp() : miniApp;
-    return configuredMiniAppOrigin(current?.allowedOrigin);
-  };
-  const applyCurrentSubmissionCors = (req, res) => {
+  const cors = createMiniAppCors(typeof miniApp === 'function' ? miniApp : () => miniApp);
+  app.options('/api/miniapp/submit', cors);
+  app.options('/api/miniapp/chat', cors);
+
+  app.post('/api/miniapp/submit', cors, async (req, res) => {
+    const data = req.body;
+    const { requestId } = req;
+    logger.info('MiniApp submission received', { type: data?.type, requestId });
+
+    let normalized;
     try {
-      return applySubmissionCors(req, res, currentAllowedOrigin());
+      normalized = normalizeMiniAppSubmission(data);
     } catch (error) {
-      logger.error('MiniApp CORS configuration invalid', {
-        error: error.message,
-        requestId: req.requestId
-      });
-      res.status(503).json({
-        success: false,
-        error: 'Mini App origin configuration is invalid',
-        requestId: req.requestId
-      });
-      return false;
+      return refuse(req, res, 400, error.message);
     }
-  };
+    const fields = validateMiniAppSubmission(data);
+    if (Object.keys(fields).length > 0) {
+      return refuse(req, res, 400, 'Some details need fixing', { fields });
+    }
+    const submissionId = data.submissionId;
+    if (submissionId !== undefined && !SUBMISSION_ID.test(String(submissionId))) {
+      return refuse(req, res, 400, 'Request ID is not valid');
+    }
 
-  app.options('/api/miniapp/submit', (req, res) => {
-    if (!applyCurrentSubmissionCors(req, res)) return;
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, X-Telegram-Init-Data, X-Request-Id'
-    );
-    res.status(204).end();
-  });
+    // Without an ID a repeat cannot be recognised, so stop the runtime call if
+    // the customer leaves. With one, let it finish: the retry gets the receipt.
+    const disconnect = new AbortController();
+    const abortOnDisconnect = () => {
+      if (!res.writableEnded) disconnect.abort();
+    };
+    req.once('aborted', abortOnDisconnect);
+    res.once('close', abortOnDisconnect);
+    if (req.aborted || res.destroyed) return undefined;
 
-  app.post('/api/miniapp/submit', async (req, res) => {
-    if (!applyCurrentSubmissionCors(req, res)) return;
-    try {
-      const data = req.body;
-      logger.info('MiniApp submission received', {
-        type: data?.type,
-        requestId: req.requestId
+    const key = submissionId
+      ? ledger.key(req.telegramUser?.id || 'gateway', submissionId)
+      : null;
+    const details = detailsNotInRuntime(data);
+    const forward = async () => {
+      const forwarded = await forwardMiniAppSubmission(data, {
+        runtime: currentRuntime(),
+        initData: req.get('X-Telegram-Init-Data') || '',
+        requestId,
+        idempotencyKey: key || '',
+        signal: key ? undefined : disconnect.signal,
+        fetchImpl
       });
-
-      const disconnectController = new AbortController();
-      const abortOnDisconnect = () => {
-        if (!res.writableEnded) disconnectController.abort();
-      };
-      req.once('aborted', abortOnDisconnect);
-      res.once('close', abortOnDisconnect);
-      if (req.aborted || res.destroyed) {
-        disconnectController.abort();
-        return;
-      }
-
-      let forwarded;
-      try {
-        forwarded = await forwardMiniAppSubmission(data, {
-          runtime: currentRuntime(),
-          initData: req.get('X-Telegram-Init-Data') || '',
-          requestId: req.requestId,
-          signal: disconnectController.signal,
-          fetchImpl
-        });
-      } catch (error) {
-        if (error.code === 'CLIENT_ABORTED' || req.aborted || res.destroyed) return;
-        logger.error('MiniApp submit failed', {
-          error: error.message,
-          requestId: req.requestId
-        });
-        return res.status(error.status || 502).json(envelope({
-          success: false,
-          data: null,
-          error: error.message,
-          requestId: req.requestId
-        }));
-      } finally {
-        req.removeListener('aborted', abortOnDisconnect);
-        res.removeListener('close', abortOnDisconnect);
-      }
-
       const receipt = publicRuntimeReceipt(forwarded.result);
-      if (req.aborted || res.destroyed) return;
-      res.json(envelope({
-        data: {
-          received: true,
-          type: forwarded.normalized.type,
-          ...(Object.keys(receipt).length > 0 ? { receipt } : {})
-        },
-        requestId: req.requestId
+      if (notify) void notify(data, receipt);
+      return {
+        received: true,
+        type: normalized.type,
+        ...(Object.keys(receipt).length > 0 ? { receipt } : {})
+      };
+    };
+
+    try {
+      let outcome;
+      if (key) {
+        outcome = await ledger.once({ key, content: [normalized, details], details }, forward);
+      } else {
+        const result = await forward();
+        await ledger.record({ result, details });
+        outcome = { result, duplicate: false };
+      }
+      if (req.aborted || res.destroyed) return undefined;
+      return res.json(envelope({
+        data: { ...outcome.result, ...(outcome.duplicate ? { duplicate: true } : {}) },
+        requestId
       }));
     } catch (error) {
-      logger.error('MiniApp submit error', { error: error.message });
-      res.status(502).json(envelope({
-        success: false,
-        data: null,
-        error: 'Backend unreachable',
-        requestId: req.requestId
-      }));
+      if (error.code === 'CLIENT_ABORTED' || req.aborted || res.destroyed) return undefined;
+      if (error instanceof DuplicateMismatchError) return refuse(req, res, 409, error.message);
+      logger.error('MiniApp submit failed', { error: error.message, requestId });
+      return error instanceof MiniAppForwardError
+        ? refuse(req, res, error.status, error.message)
+        : refuse(req, res, 502, 'Backend unreachable');
+    } finally {
+      req.removeListener('aborted', abortOnDisconnect);
+      res.removeListener('close', abortOnDisconnect);
     }
   });
 
-  app.post('/api/miniapp/chat', async (req, res) => {
+  app.post('/api/miniapp/chat', cors, async (req, res) => {
+    const { requestId } = req;
+    if (!handleMessage) return refuse(req, res, 503, 'Chat service unavailable');
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message) return refuse(req, res, 400, 'Message required');
+    if (message.length > MAX_QUESTION_LENGTH) {
+      return refuse(req, res, 400, `Message is too long (${MAX_QUESTION_LENGTH} characters at most)`);
+    }
+    // The Telegram user is part of the name, so guessing a session ID never
+    // opens someone else's conversation.
+    const conversation = String(req.body.sessionId || 'default').slice(0, 64);
+    const session = `miniapp-${req.telegramUser?.id || 'gateway'}-${conversation}`;
     try {
-      if (!handleMessage) {
-        return res.status(503).json({ success: false, error: 'Chat service unavailable', requestId: req.requestId });
-      }
-      const { message, sessionId } = req.body || {};
-      if (!message) {
-        return res.status(400).json({ success: false, error: 'Message required', requestId: req.requestId });
-      }
-      const safeSession = `miniapp-${sessionId || 'default'}`;
-      const response = await handleMessage(safeSession, String(message), {
-        requestId: req.requestId,
-        channel: 'miniapp'
+      const response = await handleMessage(session, message, {
+        requestId,
+        channel: 'miniapp',
+        audience: 'customer'
       });
-      res.json({ success: true, data: { response }, requestId: req.requestId, timestamp: new Date().toISOString() });
+      if (!response) throw new Error('Assistant returned no answer');
+      return res.json(envelope({ data: { response }, requestId }));
     } catch (error) {
-      logger.error('MiniApp chat error', { error: error.message });
-      res.status(500).json({ success: false, error: 'Chat processing error', requestId: req.requestId });
+      logger.error('MiniApp chat error', { error: error.message, requestId });
+      return refuse(req, res, 502, 'Chat is unavailable right now');
     }
   });
 

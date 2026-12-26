@@ -122,7 +122,7 @@ export class AgentRunner {
         model: this.model,
         max_tokens: this.maxTokens,
         system: this.systemPrompt,
-        tools: this.formatTools(),
+        ...(this.tools.length > 0 ? { tools: this.formatTools() } : {}),
         messages: currentMessages
       }, context);
 

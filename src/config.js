@@ -40,7 +40,8 @@ const DEFAULT_CONFIG = {
       enabled: false,
       botToken: '',
       pollIntervalMs: 300,
-      miniAppUrl: ''
+      miniAppUrl: '',
+      operatorChatIds: []
     },
     teams: {
       enabled: false,
@@ -51,7 +52,8 @@ const DEFAULT_CONFIG = {
     },
     miniApp: {
       enabled: false,
-      allowedOrigin: ''
+      allowedOrigin: '',
+      notifyChatId: ''
     }
   },
   cron: {
@@ -268,6 +270,15 @@ export async function loadConfig(options = {}) {
   if (process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN) {
     config.channels.miniApp.allowedOrigin = process.env.PHOENIX_MINIAPP_ALLOWED_ORIGIN;
   }
+  if (process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID) {
+    config.channels.miniApp.notifyChatId = process.env.PHOENIX_MINIAPP_NOTIFY_CHAT_ID;
+  }
+  if (process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS) {
+    config.channels.telegram.operatorChatIds = process.env.PHOENIX_TELEGRAM_OPERATOR_CHAT_IDS;
+  }
+  if (process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS) {
+    config.channels.whatsapp.operatorChatIds = process.env.PHOENIX_WHATSAPP_OPERATOR_CHAT_IDS;
+  }
   if (process.env.PHOENIX_TEAMS_ENABLED) {
     config.channels.teams.enabled = process.env.PHOENIX_TEAMS_ENABLED === 'true';
   }
@@ -335,6 +346,14 @@ export async function loadConfig(options = {}) {
   config.channels.telegram.enabled = config.channels.telegram.enabled === true;
   config.channels.telegram.botToken = resolveEnvRef(config.channels.telegram.botToken || '');
   config.channels.telegram.miniAppUrl = resolveEnvRef(config.channels.telegram.miniAppUrl || '');
+  for (const name of ['telegram', 'whatsapp']) {
+    config.channels[name].operatorChatIds = normalizeWhatsAppGroupIds(
+      config.channels[name].operatorChatIds
+    );
+  }
+  config.channels.miniApp.notifyChatId = String(
+    resolveEnvRef(config.channels.miniApp.notifyChatId || '')
+  ).trim();
   const pollIntervalMs = Number(config.channels.telegram.pollIntervalMs);
   config.channels.telegram.pollIntervalMs =
     Number.isFinite(pollIntervalMs) && pollIntervalMs > 0

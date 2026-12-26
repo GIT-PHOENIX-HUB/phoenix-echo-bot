@@ -7,21 +7,28 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test tests/*.test.js src/contracts/*.test.js"
+    "test": "node --test tests/*.test.js src/contracts/*.test.js",
+    "lint": "eslint .",
+    "check": "npm run lint && npm test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.35.0",
     "botbuilder": "^4.23.0",
     "express": "^4.21.0",
     "express-rate-limit": "^8.2.1",
+    "node-schedule": "^2.1.1",
     "node-telegram-bot-api": "^0.66.0",
     "nodemailer": "^6.9.0",
-    "node-schedule": "^2.1.1",
     "qrcode-terminal": "^0.12.0",
     "whatsapp-web.js": "^1.26.0",
     "ws": "^8.18.0"
   },
   "author": "Phoenix Electric LLC",
   "license": "UNLICENSED",
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^16.5.0"
+  }
 }

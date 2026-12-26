@@ -59,7 +59,7 @@ test('Telegram slash commands open the configured Mini App URL', async () => {
 
   assert.equal(bot.sent.length, 1);
   assert.equal(
-    bot.sent[0].options.reply_markup.keyboard[0][0].web_app.url,
+    bot.sent[0].options.reply_markup.inline_keyboard[0][0].web_app.url,
     'https://miniapp.example/app?startapp=service'
   );
 });
@@ -78,12 +78,12 @@ test('Telegram launcher preserves existing URL query and fragment components', a
   });
 
   assert.equal(
-    bot.sent[0].options.reply_markup.keyboard[0][0].web_app.url,
+    bot.sent[0].options.reply_markup.inline_keyboard[0][0].web_app.url,
     'https://miniapp.example/app?v=2&startapp=service#form'
   );
 });
 
-test('Telegram reply-keyboard launch can deliver web_app_data fallback', async () => {
+test('Telegram launches with inline buttons so the app receives signed init data', async () => {
   const bot = new FakeBot();
   new TelegramAdapter({
     botToken: 'test',
@@ -97,9 +97,20 @@ test('Telegram reply-keyboard launch can deliver web_app_data fallback', async (
   });
 
   const markup = bot.sent[0].options.reply_markup;
-  assert.equal(markup.inline_keyboard, undefined);
-  assert.equal(markup.keyboard[0][0].web_app.url, 'https://miniapp.example/app?startapp=generator');
-  assert.equal(markup.one_time_keyboard, true);
+  assert.equal(markup.keyboard, undefined);
+  assert.equal(markup.inline_keyboard[0][0].web_app.url, 'https://miniapp.example/app?startapp=generator');
+
+  await bot.handlers.get('message')({
+    chat: { id: 123 },
+    from: { id: 456, first_name: 'Customer' },
+    text: '/start'
+  });
+  assert.deepEqual(
+    bot.sent[1].options.reply_markup.inline_keyboard.map(([button]) => (
+      new URL(button.web_app.url).searchParams.get('startapp')
+    )),
+    ['service', 'generator', 'maintenance', 'question']
+  );
 });
 
 test('text-only Telegram commands work without a Mini App URL', async () => {
