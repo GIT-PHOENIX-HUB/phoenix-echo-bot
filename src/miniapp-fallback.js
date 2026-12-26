@@ -40,7 +40,8 @@ export async function persistTelegramMiniAppFallback(
   const submissionId = String(raw.submissionId || `telegram-${message?.messageId || Date.now()}`);
   const details = detailsNotInRuntime(raw);
   const { result, duplicate } = await ledger.once({
-    key: ledger.key(customerId, submissionId),
+    // Its own name: "saved here" must never pass for "accepted by the runtime".
+    key: ledger.key(`keyboard:${customerId}`, submissionId),
     content: [normalized, details],
     details
   }, () => save(persistence, { normalized, chatId, message }));

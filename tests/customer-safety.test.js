@@ -86,6 +86,22 @@ test('a record that cannot be read is reported and read again, not taken as empt
   assert.equal(repeat.duplicate, true);
 });
 
+test('two copies at once after an old record has expired still run once', async () => {
+  let time = 0;
+  let runs = 0;
+  const ledger = new IntakeLedger({ ttlMs: 1000, now: () => time });
+  const work = async () => {
+    runs += 1;
+    await new Promise((done) => setTimeout(done, 5));
+    return 'receipt';
+  };
+  await ledger.once({ key: 'k', content: 1 }, work);
+  time = 5000;
+  const results = await Promise.all([1, 2].map(() => ledger.once({ key: 'k', content: 1 }, work)));
+  assert.equal(runs, 2);
+  assert.deepEqual(results.map((r) => r.duplicate), [false, true]);
+});
+
 const fieldsOf = (data) => Object.keys(validateMiniAppSubmission(data)).sort();
 const person = { name: 'Test Customer', phone: '720-555-0123' };
 

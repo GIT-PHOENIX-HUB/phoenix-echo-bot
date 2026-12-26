@@ -68,9 +68,9 @@ export class IntakeLedger {
   async once({ key, content, details = {} }, work) {
     await this.load();
     const fingerprint = sha(JSON.stringify(content));
-    const previous = this.done.get(key) || this.running.get(key);
-    const expired = previous?.at !== undefined && this.now() - previous.at >= this.ttlMs;
-    if (previous && !expired) {
+    if (this.now() - this.done.get(key)?.at >= this.ttlMs) this.done.delete(key);
+    const previous = this.running.get(key) || this.done.get(key);
+    if (previous) {
       if (previous.fingerprint !== fingerprint) throw new DuplicateMismatchError();
       return { result: previous.promise ? await previous.promise : previous.result, duplicate: true };
     }

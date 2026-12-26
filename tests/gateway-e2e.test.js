@@ -388,6 +388,22 @@ describe('Telegram through the running gateway', () => {
     assert.equal(saved.trim().split('\n').length, 1);
   });
 
+  test('a request only saved from the keyboard button does not block the real one', async () => {
+    const body = { ...fixtures.service_request, submissionId: 'keyboard-then-signed-1' };
+    telegram.deliver(1001, { web_app_data: { button_text: 'Open', data: JSON.stringify(body) } });
+    await telegram.waitForSent(2);
+    const before = runtime.state.requests.length;
+    const response = await fetch(`${gateway.url}/api/miniapp/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': signInitData() },
+      body: JSON.stringify(body)
+    });
+    const { data } = await response.json();
+    assert.equal(data.duplicate, undefined);
+    assert.equal(data.received, true);
+    assert.equal(runtime.state.requests.length, before + 1);
+  });
+
   test('a bad keyboard-button request is not saved and says what to fix', async () => {
     telegram.deliver(11, {
       web_app_data: { button_text: 'Open', data: JSON.stringify({ ...fixtures.service_request, phone: '555' }) }
