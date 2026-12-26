@@ -13,7 +13,7 @@ import { TEXT_MAX } from '../customer-messages.js';
 import { getDefaultLogger } from '../logger.js';
 import { DANGER_LINE, SAFETY_FIRST, dangerLevelOfAll, warningFor } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
-import { cutShortReply, within } from '../open-messages.js';
+import { COULD_NOT_FINISH, cutShortReply, within } from '../open-messages.js';
 import { handleTelegramCommand, isMenuCommand, wordsAfterCommand } from './telegram-commands.js';
 
 const logger = getDefaultLogger();
@@ -104,6 +104,19 @@ const CHECK_AGAIN_MS = [1000, 2000, 5000, 15_000, 30_000, 60_000];
 const REMEMBERED = 20_000;
 // How long the next question to Telegram waits for the disk. After that new messages come first, see _askTelegram.
 const DISK_WAIT_MS = 1000;
+const TELL_AGAIN_MS = 60_000;
+// How far the clock of this computer may be off before a message sent now looks like one from before the start.
+const CLOCK_OFF_MS = 60_000;
+// Two copies on one token. The other one asks again within about half a second after it was cut off.
+const LISTEN_FIRST_MS = 1000;
+const LISTEN_LONGEST_MS = 4000;
+const NEW_HERE_MS = 30_000;
+const CONFLICTS_MAX = 10; // in 10 seconds. A copy that only tries again causes one or two, one that never gives way about 25
+const OTHER_COPY_WAIT_MS = [2000, 15_000];
+const OTHER_COPY = 'another copy of the bot is running with the same PHOENIX_TELEGRAM_BOT_TOKEN, in another folder or on another computer';
+
+/** Telegram gives messages to one asker at a time. A webhook is a 409 too, and the Telegram library removes that itself. */
+const isOtherCopy = (error) => error.response?.statusCode === 409 && !/webhook/i.test(error.message);
 
 /**
  * What makes a Telegram message the same one. Its number is not enough: every bot counts from the
@@ -128,6 +141,17 @@ export class TelegramAdapter {
     this.isOperator = options.isOperator || (() => false);
     this.onReady = options.onReady || (() => {});
     this.onMembership = options.onMembership || (() => {});
+    this.wasHereLately = options.wasHereLately || false; // a bot in this folder took messages a moment ago
+    this.onListening = options.onListening || (() => {});
+    this.mayListen = options.mayListen || Promise.resolve();
+    this.look = null; // the question to Telegram as the library sends it, see _listen
+    this.listening = false;
+    this.waiting = false; // for another copy to stop
+    this.listeningSince = Date.now();
+    this.wasAlone = false; // looked first, and no other copy was there
+    this.conflicts = [];
+    this.waitedUpTo = -1; // the last update that was waiting when the bot began to listen
+    this.fromBefore = new WeakSet(); // those messages
     this.unsafe = new Map(); // update number -> resolves once a crash can no longer lose it
     this.safeOnce = new WeakMap(); // message -> what to call then
     this.handled = new Map(); // message -> whether the person heard something, once that is known
@@ -149,7 +173,7 @@ export class TelegramAdapter {
   }
 
   /**
-   * Take messages, once Telegram says that the token belongs to the bot named in the settings.
+   * Send, and begin to take messages, once Telegram says that the token belongs to the bot named in the settings.
    * Resolves after the first try. Later tries go on by themselves until it works or the bot stops.
    */
   async start(attempt = 0) {
@@ -165,9 +189,101 @@ export class TelegramAdapter {
     }
     this.problem = null;
     this.ready = true;
+    this.onReady();
+    this.lookedFirst = this.mayListen.then(() => {
+      void this._tellUntold();
+      return this._listen(!this.wasHereLately);
+    });
+  }
+
+  /**
+   * Begin to take messages, unless another copy of the bot has the same token: then both would answer the same person. To ask
+   * cuts the other one off, and when that one asks again this one is cut off. So `carefully` asks for a second and takes nothing.
+   * Not after a crash, so that nobody waits for it. While another copy is there this one tries again, in case that one stops.
+   */
+  async _listen(carefully, attempt = 0) {
+    if (this.stopped) return;
+    try {
+      this.waitedUpTo = Math.max(this.waitedUpTo, ...await this._lookFirst(carefully));
+    } catch (error) {
+      if (isOtherCopy(error)) {
+        this._waitForOtherCopy(attempt);
+        return;
+      }
+      logger.error('Telegram polling error', { error: error.message });
+      // Without the look nobody could tell what is from before the start. A webhook goes away with the first real question.
+      if (error.response?.statusCode !== 409) {
+        setTimeout(() => void this._listen(carefully, attempt), LISTEN_FIRST_MS).unref();
+        return;
+      }
+    }
+    if (this.stopped) return;
+    this.waiting = false;
+    this.wasAlone = carefully;
+    this.listening = true;
+    this.listeningSince = Date.now();
     void Promise.resolve(this.bot.startPolling()).catch((error) => logger.error('Telegram polling error', { error: error.message }));
     logger.info('TelegramAdapter initialized', { polling: true, bot: this.config.botUsername });
-    this.onReady();
+    this.onListening();
+  }
+
+  /** The numbers of the updates that wait at Telegram. They stay there. */
+  async _lookFirst(carefully) {
+    if (!this.look) return [];
+    const numbers = async (timeout) => (await this.look({ timeout })).map(({ update_id: id }) => id);
+    const waiting = await numbers(0);
+    if (!carefully) return waiting;
+    const start = Date.now();
+    let until = start + LISTEN_FIRST_MS;
+    for (let seen = waiting; Date.now() < until && !this.stopped;) {
+      const now = await numbers(1);
+      // Only another copy can have taken one away.
+      if (seen.some((id) => !now.includes(id))) throw Object.assign(new Error(OTHER_COPY), { response: { statusCode: 409 } });
+      // With a new one the other copy may be busy, and not ask again yet.
+      if (now.length > seen.length) until = Math.min(Date.now() + LISTEN_FIRST_MS, start + LISTEN_LONGEST_MS);
+      seen = now;
+      await new Promise((done) => { setTimeout(done, 100); });
+    }
+    return waiting;
+  }
+
+  _waitForOtherCopy(attempt = 0) {
+    this.listening = false;
+    this.waiting = true;
+    if (attempt === 0) logger.critical(`TELEGRAM MESSAGES ARE NOT TAKEN HERE: ${OTHER_COPY}. That one answers. Stop one of the two. This one tries again until it is alone`);
+    const wait = OTHER_COPY_WAIT_MS[Math.min(attempt, OTHER_COPY_WAIT_MS.length - 1)];
+    // Never quite the same, so that two copies that both gave way do not cut each other off for ever.
+    setTimeout(() => void this._listen(true, attempt + 1), wait * (0.7 + 0.6 * Math.random())).unref();
+  }
+
+  /** The other copy cut this one off. The one that was here first goes on, unless it keeps happening: then the other one does not give way. */
+  _cutOff() {
+    const now = Date.now();
+    this.conflicts = [...this.conflicts.filter((at) => now - at < 10_000), now];
+    if (!this.listening || this.stopped) return;
+    if ((this.wasAlone || now - this.listeningSince > NEW_HERE_MS) && this.conflicts.length < CONFLICTS_MAX) {
+      logger.warn(`Telegram: ${OTHER_COPY}. This one goes on. Stop the other one`);
+      return;
+    }
+    void Promise.resolve(this.bot.stopPolling()).catch(() => {});
+    this._waitForOtherCopy();
+  }
+
+  /** Operators whose request ended without a word, by a crash or because Telegram could not be reached, hear so once. */
+  async _tellUntold() {
+    if (this.stopped || !this.openMessages?.tellUntold) return;
+    if (!await this.openMessages.tellUntold((...what) => this._sayAbout(...what))) this._tellLater();
+  }
+
+  _tellLater() {
+    clearTimeout(this.tellTimer);
+    this.tellTimer = setTimeout(() => void this._tellUntold(), TELL_AGAIN_MS);
+    this.tellTimer.unref();
+  }
+
+  /** As a reply to the message it is about, because the words are not kept. */
+  async _sayAbout({ chatId, messageId }, words) {
+    await this.bot.sendMessage(chatId, words, { reply_parameters: { message_id: Number(messageId), allow_sending_without_reply: true } });
   }
 
   async _identityProblem() {
@@ -189,6 +305,7 @@ export class TelegramAdapter {
 
   _setupHandlers() {
     const ask = this.bot.getUpdates?.bind(this.bot);
+    this.look = ask;
     if (ask) this.bot.getUpdates = (params) => this._askTelegram(ask, params);
     this.bot.on('message', (msg) => this._once(msg, (one) => this._takeMessage(one), this.safeOnce.get(msg)));
     this.bot.on('edited_message', (msg) => this._once(
@@ -216,10 +333,16 @@ export class TelegramAdapter {
     const kept = [...this.unsafe.keys()];
     const from = Math.min(next, ...kept);
     // What comes again from there on is here already.
-    const updates = (await ask({ ...params, offset: from })).filter(({ update_id: id }) => id < from || id >= next);
+    const answer = await ask({ ...params, offset: from }).catch((error) => {
+      if (!isOtherCopy(error)) throw error;
+      this._cutOff();
+      throw new Error(OTHER_COPY); // not the 409 itself: the library would ask again at once
+    });
+    const updates = answer.filter(({ update_id: id }) => id < from || id >= next);
     for (const { update_id: id, message, edited_message: edited } of updates) {
       const msg = message || edited;
       if (typeof msg !== 'object' || !msg) continue;
+      if (id <= this.waitedUpTo) this.fromBefore.add(msg);
       this.unsafe.set(id, new Promise((safe) => { this.safeOnce.set(msg, safe); }).then(() => { this.unsafe.delete(id); }));
     }
     return updates;
@@ -239,7 +362,7 @@ export class TelegramAdapter {
         await this._withoutChat(received);
         return;
       }
-      const msg = { ...received, chat, uid: uidOf(received, this.config.botToken), safe };
+      const msg = { ...received, chat, uid: uidOf(received, this.config.botToken), safe, fromBefore: this.fromBefore.has(received) };
       const key = `${chat.id} ${msg.uid}`;
       while (this.handled.has(key)) if (await this.handled.get(key)) return;
       const run = handle(msg);
@@ -286,8 +409,8 @@ export class TelegramAdapter {
         return true;
       }
       if (msg.text || msg.voice || msg.audio) {
-        if (!await this._mayRun(msg)) return true;
-        track = this._writeDown(msg);
+        track = this._isStaffMessage(msg) ? await this._takeRequest(msg) : this._writeDown(msg);
+        if (track === false) return true;
         if (await this._cameBefore(msg, track)) return true;
         if (msg.text) await this._handleTextMessage(msg, track);
         else await this._handleVoiceMessage(msg, msg.audio ? 'audio' : 'voice', track);
@@ -302,15 +425,19 @@ export class TelegramAdapter {
       logger.error('Telegram message error', { chatId: msg.chat.id, error: error.message });
       try {
         const warning = warningFor(dangerLevelOfAll([msg.text, msg.caption, msg.web_app_data?.data].join('\n')));
-        await this.bot.sendMessage(msg.chat.id, `${warning || DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
+        // "Try again" would be wrong for an operator: the commands may have run.
+        await this.bot.sendMessage(msg.chat.id, track?.replying && this.isOperator(msg.chat.id)
+          ? COULD_NOT_FINISH
+          : `${warning || DANGER_LINE}\n\nSorry, that did not work. Please try again, or call us at ${OFFICE_PHONE}.`);
         await track?.failed(error);
         return true;
       } catch (e) {
         await this._heardNothing(msg);
+        if (track?.replying) this._tellLater();
         return false;
       }
     } finally {
-      track?.close();
+      track?.close?.();
     }
   }
 
@@ -400,28 +527,50 @@ export class TelegramAdapter {
     if (ok || safe) await track?.finish();
   }
 
+  _isStaffMessage(msg) {
+    return this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id);
+  }
+
+  /** Clocks differ, so what counts first is whether it was waiting at Telegram. A message without a date is a new one. */
+  _isFromBefore(msg) {
+    return msg.fromBefore || Boolean(msg.date && msg.date * 1000 < this.listeningSince - CLOCK_OFF_MS);
+  }
+
   /**
    * What an operator asks for can run commands on the host, so it never runs twice. Telegram can bring any message again after
    * a crash, also one that was answered long ago, while it still keeps an earlier message of someone else. So its number is
-   * on the disk before it runs. The words are not kept.
+   * on the disk before it runs. The words are not kept. For the same reason one from before the start does not run at all:
+   * the operator may have been told that it was not run, or have sent it again.
+   * Resolves false when it does not run, or what crosses it off, see OpenMessages.request.
    */
-  async _mayRun(msg) {
-    if (!this.openMessages || !(this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id))) return true;
-    const state = await this.openMessages.once({ channel: 'Telegram', chatId: String(msg.chat.id), messageId: String(msg.message_id || ''), uid: msg.uid });
+  async _takeRequest(msg) {
+    if (!this.openMessages?.request) return null;
+    const isOperator = this.isOperator(msg.chat.id); // only an operator's chat can run anything
+    const skipped = isOperator && this._isFromBefore(msg);
+    const request = await this.openMessages.request(
+      { channel: 'Telegram', chatId: String(msg.chat.id), messageId: String(msg.message_id || ''), uid: msg.uid }, skipped ? 'skipped' : 'asked'
+    );
+    const { state } = request;
     if (state !== 'unsaved') msg.safe?.();
-    // Only an operator's chat can run anything.
-    if (state === 'new' || (state === 'unsaved' && !this.isOperator(msg.chat.id))) return true;
-    logger.warn('A staff message was not run', { chatId: msg.chat.id, state });
-    await this.bot.sendMessage(msg.chat.id, state === 'before'
-      ? `The bot restarted, and Telegram brought this message of yours again: "${String(msg.text || msg.caption || 'a recording').slice(0, 200)}". The bot did not run it again. If you got no answer, check what was done, then send it as a new message.`
-      : 'Your message was not run, because the bot could not write down that it has it. Please send it again. If this keeps coming, look at the disk of the bot.');
+    if (state === 'new' && !skipped) return request;
+    if (state === 'unsaved' && !isOperator) return null;
+    logger.warn('A staff message was not run', { chatId: msg.chat.id, state: skipped && state === 'new' ? 'from before the start' : state });
+    const words = String(msg.text || msg.caption || 'a recording').slice(0, 200);
+    if (state === 'unsaved') {
+      await this.bot.sendMessage(msg.chat.id, 'Your message was not run, because the bot could not write down that it has it. Please send it again. If this keeps coming, look at the disk of the bot.');
+    } else if (state === 'new') {
+      const told = await request.tell((about, text) => this._sayAbout(about, text), `This message of yours is from before I started, so I did not run it: "${words}". If you still want it, send it again.`);
+      request.close();
+      if (!told) this._tellLater();
+    }
+    // 'before': it was answered, or _tellUntold says what became of it.
     return false;
   }
 
   /** Put a customer's message on the disk until it is answered, see open-messages.js. */
   _writeDown(msg) {
     const recording = msg.voice || msg.audio;
-    if (this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) return null; // see _mayRun
+    if (this._isStaffMessage(msg)) return null; // see _takeRequest
     const media = this.openMessages && describeTelegramMedia(msg);
     if (!media) return null;
     const { chatId, person, messageId, name, username, phone, text, fileId, what, contact, location } = media;
@@ -519,8 +668,9 @@ export class TelegramAdapter {
     return passed;
   }
 
-  async _answer(chatId, response) {
+  async _answer(chatId, response, track) {
     if (!response) return;
+    await track?.replying?.();
     for (const part of splitForTelegram(response)) await this.bot.sendMessage(chatId, part);
   }
 
@@ -542,7 +692,7 @@ export class TelegramAdapter {
       reply: async (text) => { await this.bot.sendMessage(chatId, text); }
     });
 
-    await this._answer(chatId, response);
+    await this._answer(chatId, response, track);
   }
 
   async _handleVoiceMessage(msg, type = 'voice', track = null) {
@@ -609,7 +759,7 @@ export class TelegramAdapter {
       });
 
       // 5. Respond to same chat
-      await this._answer(chatId, response);
+      await this._answer(chatId, response, track);
     } catch (error) {
       // Staff have the words and the recording already, so this only needs the failure answer.
       if (error.passedOn) throw error;

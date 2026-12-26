@@ -165,6 +165,7 @@ describe('an operator can run commands on the host, so nothing an operator asks 
       telegram.state.keepUntilConfirmed = true;
       const slow = when.startsWith('long');
       gateway = await start();
+      model.state.delayMs = slow ? 0 : 30_000; // the other one is killed before the answer
       if (slow) {
         telegram.state.hangFor = ['101'];
         telegram.deliver(101, { text: '/start' });
@@ -179,11 +180,13 @@ describe('an operator can run commands on the host, so nothing an operator asks 
       assert.equal(telegram.state.updates.some(({ message }) => message.chat.id === OPERATOR), true, 'Telegram will bring it again');
       telegram.state.hangFor = [];
       telegram.state.sent.length = 0;
+      model.state.delayMs = 0;
       gateway = await start(gateway.workspace);
-      await until(() => told().length > 0, 'a word to the operator');
-      await pause(500);
+      if (!slow) await until(() => told().length > 0, 'a word to the operator');
+      await pause(1000);
       assert.equal(model.state.requests.length, 1, 'it ran once');
-      assert.match(told().join(), /did not run it again/);
+      // Answered: nothing more to say.
+      assert.deepEqual(told(), slow ? [] : ['I stopped in the middle of your request. Check what was done, then send it again.']);
       assert.doesNotMatch(readFileSync(join(gateway.workspace, '.phoenix-intake', 'open-messages.jsonl'), 'utf8'), /printer/, 'its words are not kept');
       // The same words sent as a new message are a new request.
       telegram.deliver(OPERATOR, { text: 'restart the printer' });

@@ -36,7 +36,8 @@ import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
 import { IntakeStore, SentStore } from './intake-store.js';
-import { OpenMessages } from './open-messages.js';
+import { OpenMessages, STOPPED_IN_THE_MIDDLE } from './open-messages.js';
+import { claimWorkspace } from './one-copy.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk, createStaffSender } from './customer-messages.js';
@@ -100,6 +101,23 @@ logger.info('Phoenix Echo Gateway starting', {
   configPath 
 });
 reportGatewayToken();
+
+/** The end of a start that must not go on. Also in the log file, which is written a moment later than it is said. */
+async function refuseToStart(why) {
+  logger.critical(`THIS COPY OF THE BOT STOPS: ${why}`);
+  await new Promise((done) => { setTimeout(done, 200); });
+  process.exit(1);
+}
+
+// Before anything reads the records or talks to Telegram.
+const onlyCopy = await claimWorkspace(config.workspace, {
+  onWait: () => logger.warn('Another copy of the bot is running on this workspace. Waiting up to 10 seconds for it to stop', { workspace: config.workspace })
+});
+if (onlyCopy.taken) {
+  await refuseToStart(`another copy is already running on the same workspace (${config.workspace}). That one goes on and answers. `
+    + 'To start this one, stop the other one first');
+}
+if (onlyCopy.problem) logger.error('It could not be checked whether another copy of the bot is running. This one starts', { problem: onlyCopy.problem });
 
 const PORT = config.gateway.port;
 const BIND = String(config.gateway.bind || '127.0.0.1').trim();
@@ -337,6 +355,9 @@ if (teamsConfig.enabled && teamsConfig.appId) {
 // Initialize Telegram adapter if configured (with voice support)
 const telegramConfig = config.channels?.telegram || { enabled: false };
 let telegramStarted = Promise.resolve();
+let telegramMark = null;
+let portIsOurs;
+const portTaken = new Promise((resolve) => { portIsOurs = resolve; });
 if (telegramConfig.enabled && !telegramConfig.botToken) logger.critical('TELEGRAM IS OFF: PHOENIX_TELEGRAM_BOT_TOKEN is not set');
 if (telegramConfig.enabled && telegramConfig.botToken) {
   try {
@@ -356,6 +377,12 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
       onReady: () => {
         staffAlerts.retryNow();
         void checkStaffAlerts();
+      },
+      mayListen: portTaken, // a copy that cannot have its port takes no message
+      wasHereLately: onlyCopy.lately,
+      onListening: () => {
+        void onlyCopy.mark();
+        telegramMark ??= setInterval(() => { if (telegramAdapter.listening) void onlyCopy.mark(); }, 60_000).unref();
       },
       onMembership: (chatId) => { if (chatId === staffChatId()) void checkStaffAlerts(); },
       mediaHandler: mediaHandlerFor('telegram'),
@@ -1209,7 +1236,7 @@ async function closeWebSocketClients(timeoutMs = 3000) {
 // under the 10 seconds many hosts give a program before they kill it.
 const STOP_WAIT_MS = 5000;
 const STOP_REPLY_MS = 2000;
-const giveUp = new Set(); // one for each customer answer under way
+const giveUp = new Set(); // one for each answer under way
 
 /** Let answers under way finish. Then customers get the 911 line instead, and staff the message. */
 async function finishAnswers() {
@@ -1500,7 +1527,12 @@ function normalizeModelContent(content) {
  * Handle incoming message - core agent loop
  */
 async function handleMessage(sessionId, userMessage, context = {}) {
-  if (context.audience === 'operator') return answerMessage(sessionId, userMessage, context);
+  if (context.audience === 'operator') {
+    let stop;
+    const stopped = new Promise((resolve) => { stop = () => resolve(STOPPED_IN_THE_MIDDLE); });
+    giveUp.add(stop);
+    return Promise.race([answerMessage(sessionId, userMessage, context), stopped]).finally(() => giveUp.delete(stop));
+  }
   // An error, so the channel gives the 911 line and staff get the message.
   if (isShuttingDown) throw new Error('The bot is stopping');
   return new Promise((resolve, reject) => {
@@ -1620,10 +1652,17 @@ const staffAlertsLine = () => {
   if (problem === NOT_CHECKED) return 'NOT CHECKED YET, see the log';
   return problem ? 'OFF - NO PERSON IS TOLD ABOUT CUSTOMER REQUESTS' : 'on';
 };
+const noPort = (error) => {
+  void refuseToStart(`port ${PORT} cannot be used (${error.code || error.message}). Is another copy of the bot running?`);
+};
+wss.once('error', noPort); // it hands on what goes wrong with the server
 server.listen(PORT, BIND, async () => {
+  wss.off('error', noPort);
+  portIsOurs();
   const sessions = await sessionManager.list();
   // So that the banner says what is true, not what was hoped for.
-  await Promise.race([staffAlertsChecked, new Promise((done) => { setTimeout(done, BANNER_WAIT_MS).unref(); })]);
+  const checked = staffAlertsChecked.then(() => messageRouter.adapters.get('telegram')?.lookedFirst);
+  await Promise.race([checked, new Promise((done) => { setTimeout(done, BANNER_WAIT_MS).unref(); })]);
   console.log(`
 ╔═══════════════════════════════════════════════════════════╗
 ║                   PHOENIX ECHO GATEWAY                    ║
@@ -1636,7 +1675,7 @@ server.listen(PORT, BIND, async () => {
 ║  Sessions:  ${sessions.length}                                           ║
 ║  Auth:      ${authConfig.authMode} (${authConfig.authSource.substring(0, 28)}...) ║
 ║  Staff side: ${gatewayGate.problem() ? 'CLOSED - SET PHOENIX_GATEWAY_TOKEN' : 'open with the token'}
-║  Telegram: ${telegramProblem() ? `OFF - ${telegramProblem()}` : `on, as @${telegramConfig.botUsername}`}
+║  Telegram: ${messageRouter.adapters.get('telegram')?.waiting ? 'WAITS - ANOTHER COPY OF THE BOT ANSWERS, see the log' : telegramProblem() ? `OFF - ${telegramProblem()}` : `on, as @${telegramConfig.botUsername}`}
 ║  Staff alerts: ${staffAlertsLine()}
 ║  Model:     ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929'}
 ╠═══════════════════════════════════════════════════════════╣

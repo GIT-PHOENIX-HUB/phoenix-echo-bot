@@ -147,22 +147,19 @@ describe('mini app through the running gateway', () => {
   test('a repeat after a restart is still recognised', async () => {
     const body = { ...fixtures.service_request, submissionId: freshId() };
     assert.equal((await submit(body)).status, 200);
-    const again = await startGateway({
+    await gateway.close();
+    gateway = await startGateway({
       runtimeUrl: runtime.url,
       modelUrl: model.url,
       workspace: gateway.workspace
     });
-    try {
-      const response = await fetch(`${again.url}/api/miniapp/submit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': signInitData() },
-        body: JSON.stringify(body)
-      });
-      assert.equal((await response.json()).data.duplicate, true);
-      assert.equal(runtime.state.requests.length, 1);
-    } finally {
-      await again.close();
-    }
+    const response = await fetch(`${gateway.url}/api/miniapp/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': signInitData() },
+      body: JSON.stringify(body)
+    });
+    assert.equal((await response.json()).data.duplicate, true);
+    assert.equal(runtime.state.requests.length, 1);
   });
 
   test('requests without a real Telegram signature are refused', async () => {

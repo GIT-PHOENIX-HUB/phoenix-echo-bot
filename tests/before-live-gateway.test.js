@@ -238,6 +238,7 @@ describe('strangers', () => {
 describe('the same thing twice', () => {
   test('one Telegram update brought twice without a restart is handled once, of every kind', async () => {
     gateway = await start();
+    await until(() => /TelegramAdapter initialized/.test(gateway.output()), 'the bot to listen');
     const twice = async (chatId, message) => {
       telegram.deliver(chatId, message);
       telegram.deliver(chatId, message);

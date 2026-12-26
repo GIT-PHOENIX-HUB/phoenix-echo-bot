@@ -148,11 +148,14 @@ export async function startStandInModel() {
  * `keepUntilConfirmed`: as the real one, bring each message again until the bot asks for the ones after it.
  * `onConfirmed(updates)` is called when the bot says that it has these, so they are not brought again.
  * `hangFor` lists chats a message to which is never answered, as when Telegram is slow.
+ * With `holdMs` set, a getUpdates waits that long, and as with the real one a new one ends it with 409. `conflicts` counts them: two bots on one token.
+ * The bot looks before it listens, with a shorter timeout than its usual 30: that takes nothing off the list.
  * `failOnce` lists methods to refuse one time. `perMinute` limits how many messages one chat takes, as Telegram does for groups.
  */
 export async function startStandInTelegram() {
-  const state = { sent: [], forwarded: [], failFor: [], hangFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false };
+  const state = { sent: [], forwarded: [], failFor: [], hangFor: [], forwardFails: [], failOnce: [], perMinute: Infinity, updates: [], nextUpdate: 1, username: TEST_BOT_USERNAME, membership: {}, polls: 0, keepUntilConfirmed: false, holdMs: 0, conflicts: 0 };
   const taken = new Map();
+  let waiting = null;
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -186,7 +189,11 @@ export async function startStandInTelegram() {
       result = { status: state.membership[form.chat_id] || 'member', user: { id: Number(form.user_id) } };
     } else if (method === 'getUpdates') {
       state.polls += 1;
-      if (state.keepUntilConfirmed) {
+      if (state.holdMs > 0) waiting?.(true);
+      waiting = null;
+      if (Number(form.timeout) < 30) {
+        result = [...state.updates];
+      } else if (state.keepUntilConfirmed) {
         const confirmed = state.updates.filter((update) => update.update_id < Number(form.offset || 0));
         if (confirmed.length > 0) state.onConfirmed?.(confirmed);
         state.updates = state.updates.filter((update) => !confirmed.includes(update));
@@ -194,7 +201,20 @@ export async function startStandInTelegram() {
       } else {
         result = state.updates.splice(0);
       }
-      if (result.length === 0) await new Promise((done) => setTimeout(done, 50));
+      if (result.length === 0) {
+        let mine;
+        const ended = await new Promise((done) => {
+          waiting = mine = done;
+          setTimeout(done, Math.min(state.holdMs || 50, Number(form.timeout || 0) * 1000), false);
+          res.on('close', () => done(false));
+        });
+        if (waiting === mine) waiting = null;
+        if (ended) {
+          state.conflicts += 1;
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error_code: 409, description: 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running' }));
+        }
+      }
     } else if (method === 'getFile') {
       result = { file_path: 'voice/file.oga', file_size: 50 * 1024 * 1024 }; // too big, so nothing is downloaded
     } else if (method === 'forwardMessage' && state.forwardFails.length > 0) {

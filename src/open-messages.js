@@ -33,6 +33,16 @@ export function cutShortReply(text) {
   return `${warningFor(dangerLevelOfAll(text)) || DANGER_LINE}\n\nSorry, we could not answer your message. Please call us at ${OFFICE_PHONE}.`;
 }
 
+/** For an operator whose request the bot was stopped in the middle of. Said once, and the request never runs again by itself. */
+export const STOPPED_IN_THE_MIDDLE = 'I stopped in the middle of your request. Check what was done, then send it again.';
+/** The answer may have arrived or not, and nobody can tell. This is true in both cases. */
+export const COULD_NOT_FINISH = 'I could not finish sending you an answer. If you have it, nothing is missing. If not, check what was done, then send your request again.';
+const WORDS_FOR = {
+  asked: STOPPED_IN_THE_MIDDLE,
+  replying: COULD_NOT_FINISH,
+  skipped: 'I did not run a message of yours that is from before I started. If you still want it, send it again.'
+};
+
 export class OpenMessages {
   /**
    * @param {object} options
@@ -53,6 +63,8 @@ export class OpenMessages {
     this.reading = null;
     this.loading = null;
     this.quiet = [];
+    this.untold = new Set(); // keys of operators' requests that ended without a word
+    this.owed = new Set(); // keys of those that are over, but the disk did not take it
     // A saved note that had not gone out says that the customer may have had no answer.
     ledger.unfinished = async () => {
       await this.read();
@@ -80,6 +92,7 @@ export class OpenMessages {
         this.entries.set(entry.key, entry);
         this.before.set(entry.key, entry.event);
       }
+      for (const { key, request } of this.entries.values()) if (request) this.untold.add(key);
     })();
     return this.reading;
   }
@@ -131,14 +144,13 @@ export class OpenMessages {
     // `what` is set for a message that is not words, and `form` for an app form: { data, userId }.
     const { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId, media, what, contact, location, whatsappType, form } = message;
     const key = this.keyOf(message);
-    this.underWay.set(key, (this.underWay.get(key) || 0) + 1);
+    const close = this.start(key);
     const earlier = within(READ_WAIT_MS, this.read()).then(() => this.before.get(key));
     const line = {
       event: 'open', key, ts: new Date(this.now()).toISOString(),
       message: { channel, chatId, person, messageId, uid, origin, name, username, phone, text, fileId: fileId || undefined, media, what, contact: contact || undefined, location: location || undefined, whatsappType, form }
     };
     const written = earlier.then((state) => (state ? true : this.append(line)));
-    let closed = false;
     const finish = async () => {
       if (await earlier) {
         // Only in memory: on the disk it stays open until staff have it.
@@ -156,28 +168,100 @@ export class OpenMessages {
       written,
       finish,
       failed: async (error) => { if ((await error?.noted)?.safe) await finish(); },
-      close: () => {
-        if (closed) return;
-        closed = true;
-        const left = this.underWay.get(key) - 1;
-        if (left > 0) this.underWay.set(key, left);
-        else this.underWay.delete(key);
-        if (this.underWay.size === 0) this.quiet.splice(0).forEach((done) => done());
-      }
+      close
+    };
+  }
+
+  /** Count this one as being answered, until the function that is returned is called. */
+  start(key) {
+    this.underWay.set(key, (this.underWay.get(key) || 0) + 1);
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      const left = this.underWay.get(key) - 1;
+      if (left > 0) this.underWay.set(key, left);
+      else this.underWay.delete(key);
+      if (this.underWay.size === 0) this.quiet.splice(0).forEach((done) => done());
     };
   }
 
   /**
-   * For something that must never be done twice, such as what an operator asks for. Written down as finished before it is
-   * done, without its words. Resolves 'new' when it may be done now, 'before' when it was written down already, and
-   * 'unsaved' when nobody could tell later that it was done.
+   * For what an operator asks for, which must never be done twice. Written down before it is done, with the chat and without
+   * its words, and crossed off once the answer went out. `event` is 'skipped' for one that is not to be done at all.
+   * Resolves `state`: 'new' when it may be done now, 'before' when it was written down already, and 'unsaved' when nobody
+   * could tell later that it was done. A new one has:
+   * - `replying()`: the answer goes out now
+   * - `finish()`, `failed()`: the operator heard something
+   * - `tell(send, words)`: see tellOnce
+   * - `close()`: nothing more happens with it now. When nothing was heard, `untold` has it
    */
-  async once(message) {
-    const key = this.keyOf(message);
-    if (!await within(SAVE_WAIT_MS, this.read().then(() => true), false)) return 'unsaved';
-    if (this.entries.has(key)) return 'before';
+  async request({ channel, chatId, messageId, uid }, event = 'asked') {
+    const key = this.keyOf({ channel, chatId, messageId, uid });
+    if (!await within(SAVE_WAIT_MS, this.read().then(() => true), false)) return { state: 'unsaved' };
+    if (this.entries.has(key)) return { state: 'before' };
+    const entry = { event, key, ts: new Date(this.now()).toISOString(), request: { channel, chatId, messageId } };
+    const done = this.start(key);
+    if (!await within(SAVE_WAIT_MS, this.append(entry), false)) {
+      done();
+      void this.crossOff(key); // the line may be on the disk all the same
+      return { state: 'unsaved' };
+    }
+    const finish = () => this.crossOff(key);
+    return {
+      state: 'new',
+      replying: () => within(SAVE_WAIT_MS, this.append({ ...entry, event: 'replying' })),
+      finish,
+      failed: finish,
+      tell: (send, words) => this.tellOnce(entry, send, words),
+      close: () => {
+        if (this.entries.get(key).request) this.untold.add(key);
+        done();
+      }
+    };
+  }
+
+  /** Resolves true once it is on the disk that this request is over. When that fails, it is tried again with the next line. */
+  async crossOff(key) {
     const saved = await within(SAVE_WAIT_MS, this.append({ event: 'finished', key, ts: new Date(this.now()).toISOString() }), false);
-    return saved ? 'new' : 'unsaved';
+    if (!saved) this.owed.add(key);
+    return saved;
+  }
+
+  /**
+   * Tell the operators whose requests ended without a word. `send(request, words)` sends it.
+   * Resolves false when some are left for later.
+   */
+  async tellUntold(send) {
+    await this.read();
+    const left = [...this.untold].filter((key) => !this.underWay.has(key)).map((key) => this.entries.get(key));
+    const told = await Promise.all(left.map((entry) => !entry?.request || this.tellOnce(entry, send)));
+    return told.every(Boolean);
+  }
+
+  /**
+   * Crossed off before it is said, so nobody hears it twice, however often the bot dies. When it is certain that Telegram
+   * did not take it, it is open again. Resolves false then, and when it could not be crossed off: nothing is said yet.
+   */
+  async tellOnce(entry, send, words = WORDS_FOR[entry.event]) {
+    const { key } = entry;
+    this.untold.delete(key);
+    let told = await this.crossOff(key);
+    if (told) {
+      try {
+        await send(entry.request, words);
+      } catch (error) {
+        const status = error.response?.statusCode;
+        // Refused for good (the bot was blocked), or nobody knows whether it arrived: not said again.
+        told = status ? status < 500 && status !== 429 : !/ENOTFOUND|EAI_AGAIN|connect E/.test(error.message);
+        logger.warn('An operator could not be told about a request', { chatId: entry.request.chatId, status, again: !told });
+      }
+    }
+    if (told) return true;
+    this.owed.delete(key);
+    this.untold.add(key);
+    await within(SAVE_WAIT_MS, this.append(entry));
+    return false;
   }
 
   /** Resolves true once no message is under way, or false after `ms`. */
@@ -215,6 +299,12 @@ export class OpenMessages {
         logger.error('A CUSTOMER MESSAGE COULD NOT BE WRITTEN DOWN. If the bot stops now, staff will not see it', { count: lines.length, error: error.code || error.name });
       }
       for (const { resolve } of lines) resolve(saved);
+      if (saved && this.owed.size > 0) {
+        const text = [...this.owed].map((key) => `${JSON.stringify(this.entries.get(key))}\n`).join('');
+        const keys = [...this.owed];
+        this.owed.clear();
+        this.queue.push({ text, resolve: (written) => { if (!written) keys.forEach((key) => this.owed.add(key)); } });
+      }
       if (this.size > Math.max(this.compactAt, 2 * this.tidySize) && !this.unreadable) await this.rewrite();
     }
   }
