@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, mock, test } from 'node:test';
 
 import { TelegramAdapter } from '../src/adapters/telegram-adapter.js';
 import { alertRules, NOT_ANSWERED, PAST_LIMIT, POSSIBLE_DANGER } from '../src/alert-rules.js';
@@ -338,13 +338,22 @@ describe('a gathered note past the hourly number', () => {
     assert.doesNotMatch(formatStaffNotes([record(1), record(2)]), /PLEASE LOOK/);
   });
 
-  test('from the hourly limit to the staff chat: it goes out in the next note, ahead of 60 that came first', async () => {
-    const it = staffSide({ minuteMs: 200, limit: 1 });
+  test('from the hourly limit to the staff chat: it goes out in the next note, ahead of 60 that came first', async (t) => {
+    // A real minute on a clock that moves only when the test says so, so a busy computer changes nothing.
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    t.after(() => mock.timers.reset());
+    const advance = async (ms) => { mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await new Promise((done) => { setImmediate(done); }); };
+    const it = staffSide({ minuteMs: 60_000, limit: 1 });
     const pass = (n, what, text) => it.passToStaff({ channel: 'Telegram', chatId: '5', messageId: String(n), what, text });
     // All at once, so they are still waiting when the flagged one comes.
-    await Promise.all([...Array.from({ length: 62 }, (_, n) => pass(n, PAST_LIMIT, `ordinary ${n} ${'and more words '.repeat(6)}`)), pass(100, POSSIBLE_DANGER, 'El refri muerde.')]);
+    const taken = Promise.all([...Array.from({ length: 62 }, (_, n) => pass(n, PAST_LIMIT, `ordinary ${n} ${'and more words '.repeat(6)}`)), pass(100, POSSIBLE_DANGER, 'El refri muerde.')]).then(() => true);
+    // Taking them in lasts a twentieth of a second at most: each waits that long for its note.
+    for (let ms = 0; ms < 60; ms += 1) await advance(1);
+    assert.equal(await Promise.race([taken, new Promise((done) => { setImmediate(done, false); })]), true, 'all are taken in');
     const flagged = () => it.notes.findIndex((note) => note.includes('El refri muerde'));
-    await until(() => flagged() >= 0 && it.notes.join('\n').includes('ordinary 61'), 'every message');
+    const all = () => flagged() >= 0 && it.notes.join('\n').includes('ordinary 61');
+    for (let seconds = 0; seconds < 600 && !all(); seconds += 1) await advance(1000);
+    assert.ok(all(), 'every message');
     assert.ok(flagged() <= 2, `note ${flagged()}: right after the full one and the first line`);
     assert.match(it.notes[flagged()], /^👀 PLEASE LOOK.*\n• .*El refri muerde/);
     assert.ok(it.notes.length > flagged() + 2, 'ordinary ones are still behind it');

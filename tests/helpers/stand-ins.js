@@ -146,6 +146,7 @@ export async function startStandInModel() {
  * Stand-in for Telegram. `failFor` lists chats that cannot be reached. `deliver` queues a message from a made-up chat.
  * `username` is the name the token belongs to, and `membership` what the bot is in a chat ('member' unless set).
  * `keepUntilConfirmed`: as the real one, bring each message again until the bot asks for the ones after it.
+ * `onConfirmed(updates)` is called when the bot says that it has these, so they are not brought again.
  * `failOnce` lists methods to refuse one time. `perMinute` limits how many messages one chat takes, as Telegram does for groups.
  */
 export async function startStandInTelegram() {
@@ -184,7 +185,9 @@ export async function startStandInTelegram() {
     } else if (method === 'getUpdates') {
       state.polls += 1;
       if (state.keepUntilConfirmed) {
-        state.updates = state.updates.filter((update) => update.update_id >= Number(form.offset || 0));
+        const confirmed = state.updates.filter((update) => update.update_id < Number(form.offset || 0));
+        if (confirmed.length > 0) state.onConfirmed?.(confirmed);
+        state.updates = state.updates.filter((update) => !confirmed.includes(update));
         result = [...state.updates];
       } else {
         result = state.updates.splice(0);

@@ -13,7 +13,7 @@ import { TEXT_MAX } from '../customer-messages.js';
 import { getDefaultLogger } from '../logger.js';
 import { DANGER_LINE, SAFETY_FIRST, dangerLevelOfAll, warningFor } from '../emergency.js';
 import { OFFICE_PHONE } from '../office.js';
-import { cutShortReply } from '../open-messages.js';
+import { cutShortReply, within } from '../open-messages.js';
 import { handleTelegramCommand, isMenuCommand, wordsAfterCommand } from './telegram-commands.js';
 
 const logger = getDefaultLogger();
@@ -102,6 +102,8 @@ export function describeTelegramMedia(msg) {
 const NAME = /^[a-z]\w{3,31}$/i;
 const CHECK_AGAIN_MS = [1000, 2000, 5000, 15_000, 30_000, 60_000];
 const REMEMBERED = 20_000;
+// How long the next question to Telegram waits for the disk. After that new messages come first, see _askTelegram.
+const DISK_WAIT_MS = 1000;
 
 /**
  * What makes a Telegram message the same one. Its number is not enough: every bot counts from the
@@ -126,6 +128,8 @@ export class TelegramAdapter {
     this.isOperator = options.isOperator || (() => false);
     this.onReady = options.onReady || (() => {});
     this.onMembership = options.onMembership || (() => {});
+    this.unsafe = new Map(); // update number -> resolves once a crash can no longer lose it
+    this.safeOnce = new WeakMap(); // message -> what to call then
     this.handled = new Map(); // message -> whether the person heard something, once that is known
     this.bot = null;
     this.botId = null;
@@ -184,11 +188,14 @@ export class TelegramAdapter {
   }
 
   _setupHandlers() {
-    this.bot.on('message', (msg) => this._once(msg, (one) => this._takeMessage(one)));
+    const ask = this.bot.getUpdates?.bind(this.bot);
+    if (ask) this.bot.getUpdates = (params) => this._askTelegram(ask, params);
+    this.bot.on('message', (msg) => this._once(msg, (one) => this._takeMessage(one), this.safeOnce.get(msg)));
     this.bot.on('edited_message', (msg) => this._once(
       // Its own ID, so the staff note is not taken for a repeat of the first one.
       msg && { ...msg, message_id: `${msg.message_id}-edit-${msg.edit_date || 0}` },
-      (one) => this._takeEdit(one)
+      (one) => this._takeEdit(one),
+      this.safeOnce.get(msg)
     ));
     this.bot.on('my_chat_member', (update) => {
       if (update?.chat?.id !== undefined) this.onMembership(String(update.chat.id));
@@ -199,11 +206,32 @@ export class TelegramAdapter {
   }
 
   /**
+   * To ask for the messages after number 5 is to say "I have 1 to 5", and then Telegram never brings those again.
+   * So the question waits until each is on the disk, whatever its kind, or was dealt with. When that takes long (a disk that
+   * hangs, a slow answer to one that is not written down) it goes on listening, but asks from the first of those on.
+   */
+  async _askTelegram(ask, params = {}) {
+    if (this.unsafe.size > 0) await within(DISK_WAIT_MS, Promise.all(this.unsafe.values()));
+    const next = Number(params.offset) || 0;
+    const kept = [...this.unsafe.keys()];
+    const from = Math.min(next, ...kept);
+    // What comes again from there on is here already.
+    const updates = (await ask({ ...params, offset: from })).filter(({ update_id: id }) => id < from || id >= next);
+    for (const { update_id: id, message, edited_message: edited } of updates) {
+      const msg = message || edited;
+      if (typeof msg !== 'object' || !msg) continue;
+      this.unsafe.set(id, new Promise((safe) => { this.safeOnce.set(msg, safe); }).then(() => { this.unsafe.delete(id); }));
+    }
+    return updates;
+  }
+
+  /**
    * Handle each message one time, however often Telegram brings it. One that ended without a word to
    * the person is handled again when it comes again. Never throws: that would stop the whole bot.
    * `handle` resolves true when the person heard something, or when there was nothing to say.
+   * `safe` is called once a crash can no longer lose the message: see _askTelegram.
    */
-  async _once(received, handle) {
+  async _once(received, handle, safe = () => {}) {
     try {
       const from = received?.from?.id;
       const chat = received?.chat?.id !== undefined ? received.chat : from !== undefined && { id: from, type: 'private' };
@@ -211,7 +239,7 @@ export class TelegramAdapter {
         await this._withoutChat(received);
         return;
       }
-      const msg = { ...received, chat, uid: uidOf(received, this.config.botToken) };
+      const msg = { ...received, chat, uid: uidOf(received, this.config.botToken), safe };
       const key = `${chat.id} ${msg.uid}`;
       while (this.handled.has(key)) if (await this.handled.get(key)) return;
       const run = handle(msg);
@@ -220,6 +248,8 @@ export class TelegramAdapter {
       if (!await run) this.handled.delete(key);
     } catch (error) {
       logger.error('Telegram update could not be handled', { error: error.message });
+    } finally {
+      safe();
     }
   }
 
@@ -239,7 +269,9 @@ export class TelegramAdapter {
     let track = null;
     try {
       if (msg.web_app_data) {
-        await this._handleWebAppData(msg);
+        track = this._writeDown(msg);
+        if (await this._cameBefore(msg, track)) return true;
+        if (await this._handleWebAppData(msg)) await track?.finish();
         return true;
       }
       // '/service my panel is on fire' needs the warning, not a menu.
@@ -261,7 +293,9 @@ export class TelegramAdapter {
         await track?.finish();
         return true;
       }
-      await this._handleMedia(msg);
+      track = this._writeDown(msg);
+      if (await this._cameBefore(msg, track)) return true;
+      if (await this._handleMedia(msg)) await track?.finish();
       return true;
     } catch (error) {
       logger.error('Telegram message error', { chatId: msg.chat.id, error: error.message });
@@ -293,12 +327,12 @@ export class TelegramAdapter {
         await this.bot.sendMessage(edited.chat.id, `${warning}\n\nYour edited message was not run again. To run it, send it as a new message.`);
         return true;
       }
-      if (!edited.text) {
-        await this._handleMedia(edited);
-        return true;
-      }
       track = this._writeDown(edited);
       if (await this._cameBefore(edited, track)) return true;
+      if (!edited.text) {
+        if (await this._handleMedia(edited)) await track?.finish();
+        return true;
+      }
       await this._handleTextMessage(edited, track);
       await track?.finish();
       return true;
@@ -367,40 +401,66 @@ export class TelegramAdapter {
 
   /** Put a customer's message on the disk until it is answered, see open-messages.js. */
   _writeDown(msg) {
-    if (!this.openMessages || this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) return null;
     const recording = msg.voice || msg.audio;
-    const { chatId, person, messageId, name, username, text, fileId, what } = describeTelegramMedia(msg);
-    return this.openMessages.begin({
-      channel: 'Telegram', chatId, person, messageId, uid: msg.uid, name, username, text: msg.text || text, fileId, media: recording ? what : undefined
+    if (this.isStaff(msg.chat.id) || this.isStaff(msg.from?.id)) {
+      // Not kept, and Telegram hears at once that the bot has it: what an operator asked for must not run a second time after a crash.
+      if (msg.text || recording) msg.safe?.();
+      return null;
+    }
+    const media = this.openMessages && describeTelegramMedia(msg);
+    if (!media) return null;
+    const { chatId, person, messageId, name, username, phone, text, fileId, what, contact, location } = media;
+    let kind = { what, phone, contact, location }; // a photo, a contact: staff get the same note as without a crash
+    if (msg.web_app_data) kind = { form: { data: msg.web_app_data.data, userId: String(msg.from?.id || '') } };
+    else if (msg.text || recording) kind = { media: recording ? what : undefined };
+    const track = this.openMessages.begin({
+      channel: 'Telegram', chatId, person, messageId, uid: msg.uid, name, username, text: msg.text || text, fileId, ...kind
     });
+    void track.written?.then((written) => { if (written) msg.safe?.(); });
+    return track;
   }
 
   /**
    * After a restart Telegram can bring a message again. Answered then: nothing more to say.
    * Cut short then: staff have it, so the person gets the office number and no late answer.
+   * A photo, a contact or a form is taken now instead: staff get it once however often it comes, and the reply says what became of it.
    */
   async _cameBefore(msg, track) {
     const earlier = await track?.earlier;
     if (!earlier) return false;
     logger.info('Telegram brought a message from before the restart again', { chatId: msg.chat.id, earlier });
     if (earlier === 'open') {
+      if (!msg.text && !msg.voice && !msg.audio) return false;
       await this.bot.sendMessage(msg.chat.id, cutShortReply(msg.text || msg.caption));
       await track.finish();
     }
     return true;
   }
 
-  /** Photos, files, contacts and anything else without text. Never left unanswered. */
-  async _handleMedia(msg) {
-    const media = describeTelegramMedia(msg);
-    if (!media) return;
-    logger.info('Telegram message without text received', { chatId: msg.chat.id, what: media.what });
-    const reply = this.mediaHandler
-      ? await this.mediaHandler({ ...media, uid: msg.uid })
-      : `${SAFETY_FIRST}\n\nWe could not get your ${media.what} to our staff. Please call us at ${OFFICE_PHONE}.`;
-    if (reply) await this.bot.sendMessage(msg.chat.id, reply);
+  /** The reply about something that went to staff. When it cannot be sent, the error says whether staff have it. */
+  async _replyAbout(msg, reply, passed) {
+    try {
+      await this.bot.sendMessage(msg.chat.id, reply);
+    } catch (error) {
+      error.noted = { safe: passed };
+      throw error;
+    }
   }
 
+  /** Photos, files, contacts and anything else without text. Never left unanswered. Resolves true when staff have it, or it is saved until they do. */
+  async _handleMedia(msg) {
+    const media = describeTelegramMedia(msg);
+    if (!media) return true;
+    let passed = false;
+    logger.info('Telegram message without text received', { chatId: msg.chat.id, what: media.what });
+    const reply = this.mediaHandler
+      ? await this.mediaHandler({ ...media, uid: msg.uid, onOutcome: ({ ok, safe }) => { passed = Boolean(ok || safe); } })
+      : `${SAFETY_FIRST}\n\nWe could not get your ${media.what} to our staff. Please call us at ${OFFICE_PHONE}.`;
+    if (reply) await this._replyAbout(msg, reply, passed);
+    return passed;
+  }
+
+  /** Resolves true when staff have the form, or it is saved until they do, or the person was told what to put right. */
   async _handleWebAppData(msg) {
     if (!this.webAppDataHandler) {
       throw new Error('Telegram Mini App fallback handler is unavailable');
@@ -422,7 +482,7 @@ export class TelegramAdapter {
         ...Object.values(result.fields).map((problem) => `• ${problem}`),
         `Or call us at ${OFFICE_PHONE}.`
       ].join('\n'));
-      return;
+      return true;
     }
     logger.info('Telegram Mini App request handled', {
       chatId: msg.chat.id,
@@ -431,15 +491,17 @@ export class TelegramAdapter {
       saved: result?.saved === true,
       alerted: result?.alerted === true
     });
+    const passed = Boolean(result?.saved || result?.alerted);
     if (result?.saved && result.alerted) {
-      await this.bot.sendMessage(msg.chat.id, `${safety}We saved your request and alerted our staff. `
+      await this._replyAbout(msg, `${safety}We saved your request and alerted our staff. `
         + `Reference: ${result.reference}. It is not booked until we confirm with you. `
-        + `If it is urgent, call ${OFFICE_PHONE}.`);
-      return;
+        + `If it is urgent, call ${OFFICE_PHONE}.`, passed);
+      return passed;
     }
-    await this.bot.sendMessage(msg.chat.id, safety + (result?.saved
+    await this._replyAbout(msg, safety + (result?.saved
       ? `We saved your request (reference ${result.reference}) but could not alert our staff yet. Please call us at ${OFFICE_PHONE} so we know about it.`
-      : `We could not save your request. Please call us at ${OFFICE_PHONE}.`));
+      : `We could not save your request. Please call us at ${OFFICE_PHONE}.`), passed);
+    return passed;
   }
 
   async _answer(chatId, response) {

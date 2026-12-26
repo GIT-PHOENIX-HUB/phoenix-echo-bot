@@ -33,7 +33,8 @@ It talks to real customers, and its operator assistant can run commands on the h
   own words, before the line is added, and the line is never saved in the conversation. Operators and the staff chat get neither.
 - When the assistant fails, takes longer than 40 seconds or gives nothing, `askAssistant` passes the message to staff (`NOT_ANSWERED`).
   The first 5 an hour go in full, from everyone together; the rest are saved in full and gathered, a line each.
-- Every customer message is on the disk before the assistant is asked (`src/open-messages.js`) and crossed off only after the
+- Every customer message, whatever its kind, is on the disk before Telegram is told that the bot has it (`_askTelegram` in
+  `src/adapters/telegram-adapter.js`) and before the assistant is asked (`src/open-messages.js`) and crossed off only after the
   reply went out. What a stop or a crash cuts short goes to staff at the next start, once, and never to the assistant.
 - A WhatsApp message of an unknown kind is answered and passed to staff. Only the kinds listed in `NOT_A_MESSAGE`
   (`src/channels/whatsapp-policy.js`) stay silent, each with its reason.

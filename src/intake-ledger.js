@@ -91,7 +91,7 @@ export class IntakeLedger {
       const sent = [...found.values()]
         .filter(({ alertedAt }) => this.now() - alertedAt < LATELY_MS)
         .map((record) => ({ alert: this.alertFor(record), at: record.alertedAt }));
-      if (pending.length > 0 || sent.length > 0) this.alerts?.restore(pending.map((record) => this.alertFor(record)), { sent, lastAt });
+      await this.alerts?.restore(pending.map((record) => this.alertFor(record)), { sent, lastAt });
     })().catch((error) => {
       // Keep taking requests: refusing every customer is worse than a small chance
       // of a repeat right after a restart.
