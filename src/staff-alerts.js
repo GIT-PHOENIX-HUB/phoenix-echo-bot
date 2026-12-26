@@ -127,7 +127,7 @@ export class StaffAlerts {
     return !group || times.length < burst ? 0 : times.at(-1) + gap * this.minuteMs;
   }
 
-  /** The alerts that share this one's note: each person in turn, as many as fit. */
+  /** The alerts that share this one's note: those marked `first`, then each person in turn, as many as fit. */
   gather(entry, now) {
     const { group } = entry.alert;
     if (!group) return [entry];
@@ -139,7 +139,7 @@ export class StaffAlerts {
         turns.set(other.alert.person, turn + 1);
         return { other, turn };
       })
-      .sort((a, b) => a.turn - b.turn);
+      .sort((a, b) => Number(Boolean(b.other.alert.first)) - Number(Boolean(a.other.alert.first)) || a.turn - b.turn);
     const batch = [];
     let size = 0;
     for (const { other } of ready) {

@@ -5,7 +5,7 @@
  * text on purpose: customer input is never parsed as Telegram markup.
  */
 
-import { dangerLevelOfAll, POSSIBLE_DANGER } from './emergency.js';
+import { dangerLevelOfAll, NOT_ANSWERED, POSSIBLE_DANGER } from './emergency.js';
 import { submissionKind } from './miniapp-validate.js';
 
 const CATEGORIES = {
@@ -60,6 +60,12 @@ export function requestDanger(data) {
 
 export function isEmergencyRequest(data) {
   return requestDanger(data) === 'certain';
+}
+
+/** The same for a staff copy: the assistant may have seen danger in words the rules do not know. */
+export function noteDanger(request) {
+  const found = requestDanger(request);
+  return found === 'none' && request?.what === POSSIBLE_DANGER ? 'possible' : found;
 }
 
 const HEADINGS = { certain: '🚨 POSSIBLE EMERGENCY: call now', possible: '👀 PLEASE LOOK: this may be about danger' };
@@ -127,6 +133,7 @@ function requestLines(data) {
     return lines;
   }
   const lines = [`${clean(data.channel, 40)} MESSAGE: ${clean(data.what, 60)}`];
+  if (data.whatsappType) lines.push(`WhatsApp calls it "${clean(data.whatsappType, 40)}". Please open the chat to see it.`);
   if (data.contact) lines.push(`Shared contact: ${clean(data.contact.name)} ${clean(data.contact.phone, 30)}`);
   if (data.lastCopied) lines.push('This person keeps writing. Later messages this hour are only copied here if they look like danger. Please check the chat.');
   lines.push(`Chat: ${clean(data.chatId, 80)}${data.username ? ` (@${clean(data.username, 60)})` : ''}`);
@@ -148,9 +155,7 @@ export function formatStaffNote(record) {
   const data = record.request;
   const lines = [];
   if (data.summaryOnly) return formatStaffNotes([record]);
-  const found = requestDanger(data);
-  // The assistant may have seen danger in words the rules do not know.
-  const danger = found === 'none' && data.what === POSSIBLE_DANGER ? 'possible' : found;
+  const danger = noteDanger(data);
   if (HEADINGS[danger]) lines.push(HEADINGS[danger]);
   // Who to call and the receipt come first, so a long note can never push them out.
   if (record.reference) lines.push(`Reference: ${record.reference}`);
@@ -170,10 +175,16 @@ export function formatStaffNote(record) {
 /** One note for several messages, so a lot of them does not flood staff. */
 export function formatStaffNotes(records) {
   if (records.every(({ request }) => request.summaryOnly)) {
+    const line = ({ request, reference }) => short(request, reference);
+    const flagged = records.filter(({ request }) => noteDanger(request) !== 'none');
+    const others = records.filter((record) => !flagged.includes(record));
+    const outage = records.every(({ request }) => request.what === NOT_ANSWERED);
+    const why = outage ? 'the assistant is not answering customers' : 'this chat passed the hourly number of notes';
     return [
-      `${records.length === 1 ? '1 more message' : `${records.length} more messages`} saved in full on the bot. Only a line of each is sent, because this chat passed the hourly number of notes:`,
-      ...records.map(({ request, reference }) => short(request, reference)),
-      'Please check the chat.'
+      ...(flagged.length > 0 ? [HEADINGS.possible, ...flagged.map(line), ''] : []),
+      `${records.length === 1 ? '1 more message' : `${records.length} more messages`} saved in full on the bot. Only a line of each is sent, because ${why}${others.length > 0 ? ':' : '.'}`,
+      ...others.map(line),
+      outage ? 'Nobody has answered these. Please check the chats.' : 'Please check the chat.'
     ].join('\n').slice(0, TELEGRAM_LIMIT);
   }
   if (records.length === 1) return formatStaffNote(records[0]);

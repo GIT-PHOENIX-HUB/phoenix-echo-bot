@@ -31,5 +31,8 @@ export function dangerLevelOfAll(value) {
 // On a staff copy: the word rules, or the assistant, saw something that may be danger.
 export const POSSIBLE_DANGER = 'possible danger, please look';
 
+// On a staff copy: the assistant was down, too slow or gave nothing, so nobody has answered this.
+export const NOT_ANSWERED = 'message the assistant did not answer';
+
 /** What goes in front of an answer: the full message, the short line, or nothing. */
 export const warningFor = (level) => ({ certain: SAFETY_FIRST, possible: IF_NOW })[level] || '';

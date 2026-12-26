@@ -6,9 +6,10 @@
  * operator, because operators get tools that can run commands on the host.
  */
 
-import { DANGER_WORDS, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
+import { DANGER_WORDS, NOT_ANSWERED, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
 import { DANGER_LINE, dangerLevelOfAll, warningFor } from './emergency.js';
 import { askAssistant } from './customer-answer.js';
+import { customerWord } from './customer-messages.js';
 import { OFFICE_PHONE } from './office.js';
 import { normalizeWhatsAppGroupIds as normalizeIdList } from './channels/whatsapp-policy.js';
 
@@ -76,7 +77,7 @@ export function createTelegramMessageHandler(handleMessage, config = {}, { passT
     const person = message.userId === message.chatId ? '' : message.userId;
     const alertStaff = (what) => passToStaff?.({
       channel: 'Telegram', chatId: message.chatId, messageId: message.messageId, what,
-      name: message.fromName, username: message.username, text: message.text
+      name: message.fromName, username: message.username, text: message.text, fileId: what === NOT_ANSWERED ? message.fileId : null
     });
     const danger = await warnOfDanger(audience, message.text, message.reply, alertStaff);
     const ids = [message.chatId, message.userId];
@@ -109,13 +110,13 @@ export function createWhatsAppMessageHandler(handleMessage, config = {}, { passT
     const audience = audienceFor(message.chatId, operatorsIn(config));
     const forStaff = {
       channel: 'WhatsApp', chatId: message.chatId, messageId: message.id, what: message.mediaKind || PAST_LIMIT,
-      name: message.fromName, phone: message.from, text: message.body, location: message.location
+      name: message.fromName, phone: message.from, text: message.body, location: message.location, whatsappType: message.unknownType
     };
     // An operator's caption still goes to the assistant.
     if (message.mediaKind && !(audience === 'operator' && message.body)) {
       const answer = mediaHandler
         ? await mediaHandler(forStaff)
-        : `${DANGER_LINE}\n\nWe could not get your ${message.mediaKind} to our staff. Please call us at ${OFFICE_PHONE}.`;
+        : `${DANGER_LINE}\n\nWe could not get your ${customerWord(message.mediaKind)} to our staff. Please call us at ${OFFICE_PHONE}.`;
       if (answer && message.reply) await message.reply(answer);
       return answer;
     }

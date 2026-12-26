@@ -312,12 +312,15 @@ export class TelegramAdapter {
         messageType: 'voice',
         voiceDuration: duration,
         alreadyCounted: Boolean(this.claimVoice),
+        fileId,
         reply: async (text) => { await this.bot.sendMessage(chatId, text); }
       });
 
       // 5. Respond to same chat
       await this._answer(chatId, response);
     } catch (error) {
+      // Staff have the words and the recording already, so this only needs the failure answer.
+      if (error.passedOn) throw error;
       // A person can listen to what the bot could not.
       logger.error('Voice transcription failed', { chatId, error: error.message });
       await this._handleMedia(msg);

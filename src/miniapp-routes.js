@@ -4,9 +4,10 @@
  * REST API endpoints for the Telegram Mini App (phoenix-electric-miniapp).
  */
 
+import { createHash } from 'crypto';
 import { getDefaultLogger } from './logger.js';
 import { envelope } from './contracts/rest-contracts.js';
-import { DANGER_WORDS, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
+import { DANGER_WORDS, NOT_ANSWERED, PAST_LIMIT, POSSIBLE_DANGER } from './alert-rules.js';
 import { askAssistant } from './customer-answer.js';
 import { LIMIT_NOTICE } from './customer-limits.js';
 import { DANGER_LINE, dangerLevelOfAll, IF_NOW, SAFETY_FIRST, warningFor } from './emergency.js';
@@ -352,6 +353,7 @@ export function createMiniAppCors(currentMiniApp) {
 const SUBMISSION_ID = /^[\w-]{8,64}$/;
 const MAX_QUESTION_LENGTH = 1000;
 const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 const CHAT_DOWN = `Chat is unavailable right now. Please call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`;
 export const TOO_FAST_NOTICE = `That was a lot of questions at once. Please wait a minute, or call us at ${OFFICE_PHONE}.\n\n${DANGER_LINE}`;
 
@@ -479,8 +481,10 @@ export function registerMiniAppRoutes(app, deps = {}) {
     const conversation = String(req.body.sessionId || 'default').slice(0, 64);
     const person = String(req.telegramUser?.id || 'gateway');
     const session = `miniapp-${person}-${conversation}`;
+    // Every tap on Try Again is a new request. The same words from one person within the hour are one message.
+    const sameWords = () => createHash('sha256').update(`${Math.floor((deps.now || Date.now)() / HOUR_MS)}\n${message}`).digest('hex').slice(0, 32);
     const alertStaff = (what) => void passToStaff?.({
-      channel: 'Mini app chat', chatId: person, messageId: requestId, what, text: message,
+      channel: 'Mini app chat', chatId: person, messageId: what === NOT_ANSWERED ? sameWords() : requestId, what, text: message,
       name: req.telegramUser?.name, username: req.telegramUser?.username
     });
     if (danger === 'certain') alertStaff(DANGER_WORDS);

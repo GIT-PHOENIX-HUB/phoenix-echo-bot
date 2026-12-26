@@ -51,6 +51,11 @@ export class IntakeLedger {
     return sha(`${customerId}\n${submissionId}`);
   }
 
+  /** Was this one taken before? */
+  has(key) {
+    return this.running.has(key) || this.records.has(key);
+  }
+
   /** Read earlier requests, and queue alerts for the ones no person was told about. */
   async load() {
     this.loading ??= (async () => {

@@ -172,6 +172,7 @@ export class WhatsAppChannel {
             groupName: chat.isGroup ? chat.name : null,
             body: policy.text,
             mediaKind: policy.mediaKind,
+            unknownType: policy.unknownType,
             location: message.location
               ? { lat: Number(message.location.latitude), lng: Number(message.location.longitude) }
               : null,

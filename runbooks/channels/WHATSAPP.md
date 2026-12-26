@@ -32,6 +32,8 @@ Message limits for customers: see [the shared section](README.md#customer-messag
   `allowedGroupIds`, restart, and verify only that group can receive an agent reply.
 - Send a photo, with and without a caption → the sender gets a reply and staff get an alert with their number.
   The assistant cannot see pictures, so a person has to open WhatsApp to look. Not run against real WhatsApp.
+- Send a poll or anything else without text → the sender gets the 911 line and the office number, and staff get a note that
+  something could not be read. Reactions, receipts, joins, deleted messages and status posts stay silent. Not run against real WhatsApp.
 - Restart the bot → session survives (no re-scan). If QR is demanded again, the session dir was lost — re-scan, then check disk/permissions.
 
 ## Honest limits

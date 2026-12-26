@@ -5,7 +5,8 @@
  * answered. Nothing here claims more than what happened.
  */
 
-import { PAST_LIMIT } from './alert-rules.js';
+import { copiesFile, NOT_ANSWERED, PAST_LIMIT } from './alert-rules.js';
+import { UNREADABLE } from './channels/whatsapp-policy.js';
 import { DANGER_LINE, dangerLevel, dangerLevelOfAll, warningFor } from './emergency.js';
 import { getDefaultLogger } from './logger.js';
 import { formatStaffNotes } from './miniapp-notify.js';
@@ -16,6 +17,11 @@ const HOUR_MS = 60 * 60 * 1000;
 const TEXT_MAX = 2000;
 // Nobody has listened to these yet, so they might be about danger.
 const UNHEARD = new Set(['voice message', 'audio file']);
+// In an outage of the assistant, how many unanswered messages an hour go in full, from everyone together.
+const OUTAGE_IN_FULL = 5;
+const OUTAGE = 'assistant not answering';
+/** What the customer reads for each kind. */
+export const customerWord = (what) => (what === UNREADABLE ? 'message' : what);
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 
 /** What staff read. In a very long message, the part with the danger words. */
@@ -36,15 +42,17 @@ function textForStaff(value) {
  * raise `limit` full notes an hour, so a stranger cannot bury real requests. Past that,
  * every message is still saved in full, and staff get one line of it in a note that
  * gathers them. Certain danger and voice messages nobody has heard always go in full.
+ * When the assistant is down every chat has unanswered messages, so those also have one
+ * small number for everyone together, and do not use up what a single chat may raise.
  */
 export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, now = Date.now }) {
   const recent = new Map();
 
-  function overLimit(chat) {
+  function overLimit(chat, most = limit) {
     const times = (recent.get(chat) || []).filter((at) => now() - at < HOUR_MS);
-    const over = times.length >= limit;
+    const over = times.length >= most;
     if (!over) times.push(now());
-    const last = !over && times.length === limit;
+    const last = !over && times.length === most;
     recent.delete(chat);
     recent.set(chat, times);
     if (recent.size > 5000) recent.delete(recent.keys().next().value);
@@ -55,21 +63,28 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
     const { channel, chatId, messageId } = message;
     if (String(chatId) === staffChatId()) return { ok: false };
     try {
+      const key = ledger.key(`message:${channel}:${chatId}:${message.what}`, messageId);
       const alwaysInFull = dangerLevelOfAll(message.text) === 'certain' || UNHEARD.has(message.what);
-      const { over, last } = alwaysInFull ? {} : overLimit(`${channel} ${chatId}`);
-      if (over) logger.warn('Customer message saved, and only a line of it sent: too many from one chat', { channel });
+      let over = false;
+      let last = false;
+      // The same message brought again is one copy, so it takes no second place.
+      if (!alwaysInFull && !ledger.has(key)) {
+        const outage = message.what === NOT_ANSWERED && overLimit(OUTAGE, OUTAGE_IN_FULL).over;
+        ({ over, last } = outage ? { over: true } : overLimit(`${channel} ${chatId}`));
+        if (over) logger.warn('Customer message saved, and only a line of it sent', { channel, why: outage ? OUTAGE : 'too many from one chat' });
+      }
       const request = {
         channel, chatId: String(chatId), messageId: String(messageId), what: message.what,
         name: clean(message.name, 100), phone: clean(message.phone, 30), username: clean(message.username, 60),
         text: textForStaff(message.text)
       };
+      for (const detail of ['contact', 'location', 'fileId', 'whatsappType']) if (message[detail]) request[detail] = message[detail];
+      // What makes it the same message. How it is sent to staff is not part of that.
+      const content = { ...request };
       // Say so once, so staff know to look in the chat for the rest.
       if (last && message.what === PAST_LIMIT) request.lastCopied = true;
       if (over) request.summaryOnly = true;
-      for (const key of ['contact', 'location', 'fileId']) if (message[key]) request[key] = message[key];
-      const outcome = await ledger.take({
-        key: ledger.key(`message:${channel}:${chatId}:${message.what}`, messageId), request, source: channel
-      });
+      const outcome = await ledger.take({ key, content, request, source: channel });
       return { ok: outcome.saved && outcome.alerted, reference: outcome.reference };
     } catch (error) {
       logger.error('Customer message could not be passed to staff', { channel, error: error.message });
@@ -78,7 +93,8 @@ export function createStaffDesk({ ledger, staffChatId = () => '', limit = 30, no
   };
 }
 
-export function mediaReply({ ok, reference }, { what, text }) {
+export function mediaReply({ ok, reference }, { what: kind, text }) {
+  const what = customerWord(kind);
   const safety = warningFor(dangerLevelOfAll(text)) || DANGER_LINE;
   const result = ok
     ? `We saved your ${what} and alerted our staff. Reference: ${reference}. I cannot look at it myself, and nothing is booked yet. For a faster answer, call us at ${OFFICE_PHONE}.`
@@ -92,7 +108,7 @@ export function mediaReply({ ok, reference }, { what, text }) {
 export function createMediaHandler({ passToStaff, isOperator, staffChatId = () => '' }) {
   const albums = new Map();
   return async (message) => {
-    if (isOperator(message.chatId)) return `I could not read that ${message.what}. Please type it instead.`;
+    if (isOperator(message.chatId)) return `I could not read that ${customerWord(message.what)}. Please type it instead.`;
     if (String(message.chatId) === staffChatId()) return null; // staff talking among themselves
     const outcome = await passToStaff(message);
     if (message.albumId) {
@@ -117,8 +133,8 @@ export function createStaffSender({ staffChatId, sendMessage, forwardMessage }) 
     if (!alert.noteSent) await sendMessage(staffChatId(), formatStaffNotes(batch.map((one) => one.record)));
     for (const one of batch) one.noteSent = true;
     for (const one of batch) {
-      const { channel, chatId, messageId, fileId, what } = one.record.request;
-      if (channel !== 'Telegram' || !fileId || one.fileSent) continue;
+      const { chatId, messageId, what } = one.record.request;
+      if (!copiesFile(one.record.request) || one.fileSent) continue;
       try {
         await forwardMessage(staffChatId(), chatId, messageId);
       } catch (error) {

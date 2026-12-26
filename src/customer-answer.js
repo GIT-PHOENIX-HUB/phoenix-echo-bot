@@ -4,12 +4,13 @@
  * The one place all three channels (Telegram, WhatsApp, the app chat) ask the assistant.
  * The word rules miss some danger, and the assistant is told to start its answer with
  * DANGER_LINE when anyone may be in danger. So its answer is a second check: when it
- * raises danger the rules did not see, staff get the ordinary "please look" copy.
+ * raises danger the rules did not see, staff get the ordinary "please look" copy. When it
+ * gives no answer there is no second check, so staff get the message itself.
  *
  * The line is added after the conversation is saved, so the assistant never reads it back.
  */
 import { POSSIBLE_DANGER } from './alert-rules.js';
-import { DANGER_LINE } from './emergency.js';
+import { DANGER_LINE, NOT_ANSWERED } from './emergency.js';
 
 /** Lower case, no accents, no markdown, one way of writing 911. Sentence marks stay. */
 function plain(value) {
@@ -69,6 +70,22 @@ export function raisesDanger(answer) {
   return INSTRUCTIONS.some((pattern) => pattern.test(told));
 }
 
+// A little under the 45 seconds the app chat waits, so nobody gives up before staff hear of it.
+const ANSWER_WAIT_MS = 40_000;
+
+/** What `work` resolves to, or a failure once `waitMs` has passed. */
+async function inTime(work, waitMs) {
+  let timer;
+  const tooLong = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('Assistant took too long')), waitMs);
+  });
+  try {
+    return await Promise.race([work, tooLong]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Ask the assistant, and give back what the person is to read.
  * @param {Function} handleMessage (session, text, context). It passes the assistant's own words to
@@ -77,18 +94,35 @@ export function raisesDanger(answer) {
  * @param {'certain'|'possible'|'none'} message.danger what the word rules said, and the person was already warned of
  * @param {(what: string) => void} [message.alertStaff]
  * @param {boolean} [message.isStaff] operators and the staff chat get the answer untouched
+ * Throws when there is no answer. `error.passedOn` is set when that made a staff copy of the message.
  */
-export async function askAssistant(handleMessage, { session, text, context, danger = 'none', alertStaff, isStaff = false }) {
+export async function askAssistant(handleMessage, { session, text, context, danger = 'none', alertStaff, isStaff = false, waitMs = ANSWER_WAIT_MS }) {
   if (context.audience !== 'customer' || isStaff) return handleMessage(session, text, context);
   let ownWords;
   let answer;
+  let failure;
+  // After a danger warning staff have the message already.
+  const tellStaff = (what) => { if (danger === 'none') void alertStaff?.(what); };
+  const onOwnWords = (said) => {
+    ownWords = said;
+    // Too late for the customer, but not for staff.
+    if (failure && raisesDanger(said)) tellStaff(POSSIBLE_DANGER);
+  };
+  const isBlank = (value) => !String(value ?? '').trim();
   try {
-    answer = await handleMessage(session, text, { ...context, onOwnWords: (said) => { ownWords = said; } });
-  } finally {
-    // Also when the answer was lost on the way, and always before the line below is added.
-    if (danger === 'none' && raisesDanger(ownWords ?? answer)) void alertStaff?.(POSSIBLE_DANGER);
+    answer = await inTime(handleMessage(session, text, { ...context, onOwnWords }), waitMs);
+    if (isBlank(answer)) throw new Error('Assistant returned no answer');
+  } catch (error) {
+    failure = error;
   }
-  if (!String(answer ?? '').trim()) throw new Error('Assistant returned no answer');
+  // On the assistant's own words, so also when the answer was lost on the way, and before the line below is added.
+  if (raisesDanger(ownWords ?? answer)) {
+    tellStaff(POSSIBLE_DANGER);
+  } else if (failure || isBlank(ownWords ?? answer)) {
+    tellStaff(NOT_ANSWERED);
+    if (failure && danger === 'none') failure.passedOn = true;
+  }
+  if (failure) throw failure;
   // Someone just warned about this same message is not told twice.
   return danger === 'none' ? withDangerLine(answer) : answer;
 }

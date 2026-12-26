@@ -62,6 +62,9 @@ the same person there is counted separately; only the ceiling for everyone spans
   (`src/customer-answer.js`). Operators and the staff chat see answers as they are.
 - One chat gets 30 full staff notes an hour. Past that every message is still saved in full on the bot, and staff get one
   line of each in a note that gathers them, with the reference to look it up. Certain danger always goes in full.
+  A line that may be about danger goes in front, under "PLEASE LOOK".
+- **When the AI is down, takes longer than 40 seconds or gives nothing**, the customer gets the 911 line and the office number, and
+  staff get the message. The first 5 an hour go in full, from everyone together. The rest come as a line each, one note a minute.
 - A Telegram message edited to say danger is handled as a new message. Other edits are left alone.
 - Past a limit the person gets one message with the office number, then a short "In danger? Leave and call 911"
   line in English and Spanish every time. The AI is not asked. The app chat repeats the full message.
