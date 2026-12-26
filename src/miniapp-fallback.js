@@ -1,4 +1,4 @@
-import { isEmergencyRequest, completeRequest } from './miniapp-notify.js';
+import { completeRequest, requestDanger } from './miniapp-notify.js';
 import { normalizeMiniAppSubmission } from './miniapp-routes.js';
 import { submissionKind, validateMiniAppSubmission } from './miniapp-validate.js';
 
@@ -22,9 +22,11 @@ export async function takeTelegramMiniAppFallback(ledger, message) {
     throw new Error('Mini App fallback is missing its Telegram chat ID');
   }
 
-  const emergency = isEmergencyRequest(raw);
+  // 'certain', 'possible' or 'none'. The customer gets the 911 message for either of the first two.
+  const danger = requestDanger(raw);
+  const emergency = danger === 'certain';
   const fields = submissionKind(raw) ? validateMiniAppSubmission(raw) : {};
-  if (Object.keys(fields).length > 0) return { fields, type: raw.type, emergency };
+  if (Object.keys(fields).length > 0) return { fields, type: raw.type, emergency, danger };
   const normalized = normalizeMiniAppSubmission(raw);
 
   const customerId = String(message?.userId || chatId);
@@ -38,5 +40,5 @@ export async function takeTelegramMiniAppFallback(ledger, message) {
     request,
     source: `telegram keyboard, chat ${chatId}`
   });
-  return { ...outcome, type: normalized.type, emergency };
+  return { ...outcome, type: normalized.type, emergency, danger };
 }

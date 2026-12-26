@@ -198,7 +198,8 @@ export class TelegramAdapter {
       messageId: String(msg.message_id || ''),
       fromName: msg.from?.first_name || 'Unknown'
     });
-    const safety = result?.emergency ? `${SAFETY_FIRST}\n\n` : '';
+    const warning = warningFor(result?.danger) || (result?.emergency ? SAFETY_FIRST : '');
+    const safety = warning ? `${warning}\n\n` : '';
     if (result?.fields) {
       await this.bot.sendMessage(msg.chat.id, safety + [
         'Your request was not sent. Please open the app again and fix this:',

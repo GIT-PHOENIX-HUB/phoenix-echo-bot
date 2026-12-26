@@ -34,7 +34,9 @@ is configured. Do not edit a checked-in template unless it is the logged active 
 Channel down or misbehaving → post to the oversight channel (FORMATION/COMMS) with the bot log lines; secrets NEVER in the post. Credential slots live in the vault/env, never in this repo. Outbound to customers is draft-first wherever an approval surface exists — never auto-send beyond the channel's scoped, ruled behavior.
 
 ## Customer message limits
-Set in `customerLimits` in the active config, or by env. Shared by Telegram, WhatsApp and the app chat.
+Set in `customerLimits` in the active config, or by env. The same settings apply to Telegram, WhatsApp and the app chat.
+A person is counted once across Telegram and the app chat, which share a sign-in. WhatsApp knows people by phone number, so
+the same person there is counted separately; only the ceiling for everyone spans both.
 
 | Setting | Env | Default |
 |---|---|---|

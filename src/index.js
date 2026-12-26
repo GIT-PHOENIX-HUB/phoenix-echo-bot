@@ -41,7 +41,7 @@ import { createMediaHandler, createStaffDesk, createStaffSender } from './custom
 import { DANGER_LINE, dangerLevel } from './emergency.js';
 import { OFFICE_PHONE } from './office.js';
 import { createMiniAppCors, registerMiniAppRoutes } from './miniapp-routes.js';
-import { createApiAuthMiddleware, enabledMiniAppLaunchUrl } from './http-auth.js';
+import { createApiAuthMiddleware, enabledMiniAppLaunchUrl, validateTelegramInitData } from './http-auth.js';
 import { createTelegramMessageHandler, createWhatsAppMessageHandler, isOperatorChat } from './channel-handlers.js';
 import { CUSTOMER_PROMPT, recentCustomerHistory } from './customer-prompt.js';
 import { envelope } from './contracts/rest-contracts.js';
@@ -425,13 +425,17 @@ app.use(express.static(join(PROJECT_ROOT, 'public')));
 
 // Rate limiting (protects AI spend + reduces abuse). WebSocket message-rate should be handled separately.
 // A danger message in the app chat always gets through. Past the customer limits it costs no AI call.
-// This runs before sign-in, so nobody may make it slow: only the first part of the message is read, and once.
+// Only for a request with a real, fresh Telegram signature: someone who is not signed in gets no way
+// round the limit by sending danger words, and their message is never read here.
+// Nobody may make this slow either: only the first part of the message is read, and once.
 const DANGER_CHECK_MAX = 4000;
 const isAppChat = (req) => req.method === 'POST' && /^\/api\/miniapp\/chat\/?$/i.test(req.originalUrl.split('?')[0]);
 function dangerInAppChat(req) {
   if (req.appChatDanger === undefined) {
     const message = req.body?.message;
-    req.appChatDanger = isAppChat(req) && typeof message === 'string' && dangerLevel(message.slice(0, DANGER_CHECK_MAX)) !== 'none';
+    req.appChatDanger = isAppChat(req) && typeof message === 'string'
+      && validateTelegramInitData(req.get('X-Telegram-Init-Data'), telegramConfig.botToken)
+      && dangerLevel(message.slice(0, DANGER_CHECK_MAX)) !== 'none';
   }
   return req.appChatDanger;
 }

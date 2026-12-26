@@ -12,6 +12,7 @@ import { CustomerLimits } from '../src/customer-limits.js';
 import { createStaffDesk, createStaffSender } from '../src/customer-messages.js';
 import { DANGER_LINE, dangerLevel, dangerLevelOfAll, IF_NOW, SAFETY_FIRST } from '../src/emergency.js';
 import { IntakeLedger } from '../src/intake-ledger.js';
+import { takeTelegramMiniAppFallback } from '../src/miniapp-fallback.js';
 import { formatStaffNote, formatStaffNotes } from '../src/miniapp-notify.js';
 import { StaffAlerts } from '../src/staff-alerts.js';
 import { signInitData, startGateway, startStandInModel, startStandInRuntime, startStandInTelegram } from './helpers/stand-ins.js';
@@ -122,6 +123,30 @@ describe('staff copies past the hourly number', () => {
     await passToStaff({ channel: 'Telegram', chatId: '5', messageId: '2', what: PAST_LIMIT, text: 'the gas line is leaking' });
     assert.equal(sent[1].danger, true);
     assert.equal(sent[1].record.request.summaryOnly, undefined);
+  });
+});
+
+describe('a request sent through the Telegram keyboard', () => {
+  const send = async (notes) => {
+    const handlers = new Map();
+    const sent = [];
+    const ledger = new IntakeLedger({ store: { load: async () => [], append: async () => {} }, alerts: { problem: () => null, deliver: async (alert) => { await alert.onDelivered(); return true; } } });
+    new TelegramAdapter({ botToken: 'test' }, async () => 'answer', {
+      bot: { on: (name, handler) => handlers.set(name, handler), sendMessage: async (_chat, text) => { sent.push(text); } },
+      webAppDataHandler: (message) => takeTelegramMiniAppFallback(ledger, message)
+    });
+    const data = JSON.stringify({ type: 'service_request', category: 'panels', urgency: 'flexible', name: 'Test Customer', phone: '(720) 555-0123', address: '100 Example St, Denver', notes });
+    await handlers.get('message')({ chat: { id: 5 }, from: { id: 5 }, message_id: 1, web_app_data: { data } });
+    return sent.join('\n');
+  };
+
+  test('possible danger gets the 911 line, certain danger the full message, anything else neither', async () => {
+    const possible = await send('basement is flooding');
+    assert.ok(possible.startsWith(IF_NOW), possible);
+    const certain = await send('the gas line is leaking');
+    assert.ok(certain.startsWith(SAFETY_FIRST), certain);
+    const ordinary = await send('need two outlets added');
+    assert.doesNotMatch(ordinary, /911/);
   });
 });
 
@@ -380,6 +405,20 @@ describe('through the running gateway', () => {
   test('a signed-in danger at the start of a very long message is still certain', async () => {
     const answer = await (await ask(nextUser += 1, `my panel is on fire ${'and more words '.repeat(5000)}`)).json();
     assert.ok(answer.data.response.startsWith(SAFETY_FIRST));
+  });
+
+  test('danger words from someone who is not signed in do not get round the address limit', async () => {
+    const statuses = [];
+    for (let i = 0; i < 125; i += 1) {
+      const answer = await fetch(`${gateway.url}/api/miniapp/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: 'my panel is on fire' }) });
+      statuses.push(answer.status);
+      if (answer.status === 429) break;
+    }
+    assert.equal(statuses.at(-1), 429, 'limited like any other request');
+    assert.ok(statuses.slice(0, -1).every((status) => status === 401));
+    // A signed-in person in danger still gets through from the same address.
+    const signedIn = await (await ask(nextUser += 1, 'my panel is on fire')).json();
+    assert.ok(signedIn.data.response.startsWith(SAFETY_FIRST));
   });
 
   test('the address limit answers an app request with the 911 line too', async () => {
