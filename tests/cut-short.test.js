@@ -1,6 +1,7 @@
 /** What the AI gets about an operator's request that a crash or a stop cut short. Only stand-ins, no real service or person. */
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
@@ -106,6 +107,60 @@ describe('through the running gateway', { concurrency: false }, () => {
     assert.equal(linesSaved(), 1);
   });
 
+  test('after a stop gave a request up, no command starts for it, also while the bot waits for a connection that never closes', async () => {
+    const done = join(gateway.workspace, 'done.txt');
+    const socket = await new Promise((resolve, reject) => {
+      request(`${gateway.url}/ws`, { headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'c3RhbmQtaW4tY2xpZW50IQ==' } })
+        .once('upgrade', (_res, opened) => resolve(opened)).once('error', reject).end();
+    });
+    socket.on('error', () => {}); // as a phone that lost its network: it never says anything again
+    model.state.toolCalls = [`echo ran >> ${done}`];
+    model.state.toolDelayMs = 6000;
+    ask('restart the printer');
+    await until(() => model.state.requests.length === 1, 'the request');
+    const stopped = gateway.close();
+    await until(() => telegram.state.sent.some((m) => /I stopped in the middle/.test(m.text)), 'the word');
+    await until(() => model.state.requests.length === 2, 'the bot to go on for a moment');
+    await stopped;
+    assert.equal(existsSync(done), false);
+    assert.match(JSON.stringify(model.state.requests[1].messages.at(-1)), /given up/);
+    socket.destroy();
+  });
+
+  test('a request that is still being answered gets no line when the next one comes', async () => {
+    ask('restart the printer');
+    await until(() => model.state.requests.length === 1, 'the request');
+    model.state.delayMs = 0;
+    ask('what is the weather');
+    await until(() => model.state.requests.length === 2, 'the next one');
+    assert.doesNotMatch(JSON.stringify(model.state.requests[1].messages), /cut short/);
+    assert.equal(linesSaved(), 0);
+  });
+
+  test('an error is saved with the number of its request', async () => {
+    model.state.delayMs = 0;
+    model.state.mode = 'down';
+    ask('restart the printer');
+    await until(() => telegram.state.sent.some((m) => m.chat_id === String(OPERATOR)), 'the reply about the error');
+    const [first, error] = conversation().trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(first.requestId);
+    assert.equal(error.requestId, first.requestId);
+  });
+
+  test('what an older version left open, without numbers, gets its line with the next message', async () => {
+    await gateway.kill();
+    const old = [{ role: 'user', content: 'restart the printer', ts: '2026-01-01T00:00:00.000Z' }];
+    const folder = join(gateway.workspace, '.phoenix-sessions');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `telegram-${OPERATOR}.jsonl`), old.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+    await start(gateway.workspace);
+    assert.deepEqual(said(await next()), CUT);
+    await until(() => conversation().includes('Stand-in answer'), 'the answer');
+    assert.equal((await next()).length, 5);
+    assert.equal(linesSaved(), 1);
+    for (const line of conversation().trim().split('\n')) JSON.parse(line);
+  });
+
   test('killed just before the line is saved, when the operator was told already: the AI gets it all the same, and it is saved then', async () => {
     ask('restart the printer');
     await until(() => model.state.requests.length === 1 && telegram.state.updates.length === 0, 'the request');
@@ -146,6 +201,18 @@ describe('the lines', () => {
     assert.deepEqual(check([user('a'), user('b'), answer('b'), user('c'), answer('c')]), ['a']);
     assert.deepEqual(check([user('a'), call('a')]), ['a']);
     assert.deepEqual(check([user('a'), call('a'), result('a')]), ['a']);
+  });
+
+  test('a request that an older version saved without a number is one that ends where the next begins', () => {
+    const old = (entry, n = 1) => ({ ...entry, requestId: undefined, ts: `t${n}` });
+    assert.deepEqual(check([old(user('a')), old(answer('a'))]), []);
+    assert.deepEqual(check([old(user('a')), old(call('a')), old(result('a')), old(answer('a'))]), []);
+    assert.deepEqual(check([old(user('a'))]), ['older-t1']);
+    assert.deepEqual(check([old(user('a')), old(call('a'))]), ['older-t1']);
+    assert.deepEqual(check([old(user('a')), old(call('a')), old(result('a'))]), ['older-t1']);
+    assert.deepEqual(check([old(user('a')), old(user('b'), 2), old(answer('b'), 2)]), ['older-t1']);
+    assert.deepEqual(check([old(user('a')), user('b'), user('c'), answer('c')]), ['older-t1', 'b']);
+    assert.deepEqual(check([old(user('a')), old(user('b'))]), ['older-t1'], 'the same moment: one line saved, and the AI gets both');
   });
 
   test('none for a request that is being answered now, for an error saved by an older version, and for one that was answered after its line', () => {

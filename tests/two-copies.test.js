@@ -243,7 +243,7 @@ describe('a copy that stood still', { concurrency: true }, () => {
     await until(() => adapter.listening, 'it to listen');
     telegram.deliver(OPERATOR, { date: now(), text: 'restart the printer' });
     await until(() => told.length === 1, 'a word');
-    assert.match(told[0], /did not run it: "restart the printer"/);
+    assert.match(told[0], /"restart the printer"\. I may not have run it\. Check first\./);
     await until(() => adapter.listening, 'it to listen again');
     telegram.deliver(501, { date: now(), text: 'do you do this' });
     await until(() => telegram.state.sent.some((m) => m.chat_id === '501'), 'an answer');

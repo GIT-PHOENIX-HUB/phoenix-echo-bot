@@ -40,7 +40,7 @@ export const COULD_NOT_FINISH = 'I could not finish sending you an answer. If yo
 const WORDS_FOR = {
   asked: STOPPED_IN_THE_MIDDLE,
   replying: COULD_NOT_FINISH,
-  skipped: 'I did not run a message of yours that is from before I started. If you still want it, send it again.'
+  skipped: 'A message of yours is from before I started. I may not have run it. Check first. If you still want it, send it again.'
 };
 
 export class OpenMessages {

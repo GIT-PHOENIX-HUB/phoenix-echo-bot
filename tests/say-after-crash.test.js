@@ -115,7 +115,7 @@ describe('through the running gateway', () => {
     telegram.deliver(501, { date: now() - 1, text: 'do you do this' });
     const gateway = await start();
     await until(() => sentTo(OPERATOR).length > 0 && sentTo(501).length > 0, 'the replies');
-    assert.match(sentTo(OPERATOR)[0], /from before I started, so I did not run it: "restart the printer x+"\. If you still want it, send it again\./);
+    assert.match(sentTo(OPERATOR)[0], /from before I started: "restart the printer x+"\. I may not have run it\. Check first\. If you still want it, send it again\./);
     assert.ok(sentTo(OPERATOR)[0].length < 350, 'shortened');
     assert.match(sentTo(501)[0], /Stand-in answer/);
     telegram.deliver(OPERATOR, { date: now(), text: 'restart the printer' });
@@ -124,9 +124,13 @@ describe('through the running gateway', () => {
     assert.doesNotMatch(gateway.output(), /printer x/, 'the words are not in the log');
     await pause(300); // crossed off
     await gateway.kill();
+    // The same folder a moment later: no other copy can have taken it.
+    telegram.deliver(OPERATOR, { date: now() - 1, text: 'restart the scanner' });
     await start(gateway.workspace);
+    await until(() => sentTo(OPERATOR).length > 2, 'a word about the third');
     await pause(700);
-    assert.equal(sentTo(OPERATOR).length, 2);
+    assert.equal(sentTo(OPERATOR).length, 3);
+    assert.match(sentTo(OPERATOR)[2], /from before I started, so I did not run it: "restart the scanner"\. If you still want it/);
   });
 });
 

@@ -121,12 +121,14 @@ the same person there is counted separately; only the ceiling for everyone spans
     After a normal stop this comes at once, after a crash at the next start.
   - It died while the answer was going out: "I could not finish sending you an answer. If you have all of it, nothing is missing..." Nobody can tell
     whether the answer arrived, so this one can come after an answer.
-  - It was sent before the start: "This message of yours is from before I started, so I did not run it", with the first 200 characters of it.
+  - It was sent before the start: "This message of yours is from before I started", with the first 200 characters of it, and "I may not have run it.
+    Check first." Right after the last run in the same folder no other copy can have had it. Then it says "so I did not run it".
   - It could not be written down: "Your message was not run". Look at the disk.
 - Telegram's clock and the one of the bot may differ by a minute. What waited at Telegram when the bot began to listen counts as from before.
 - **The AI does not take up a request that was cut short.** The line "This was cut short. Parts of it may have been done. Do not do it unless
   asked again." is saved after it in the conversation, once: at a normal stop, or at the next start after a crash. If that failed, the AI gets
-  the line with the next message all the same, and it is saved then.
+  the line with the next message all the same, and it is saved then. So it does for a request that an older version left without an answer.
+- After "I stopped in the middle of your request" no further command starts for it. One that runs already is not ended.
 - On a full disk these words wait until the disk takes lines again.
 - Known, and left as it is:
   - If the bot dies again in the moment it says one of these, it is not said again, and the operator hears nothing. To say it twice would be the other choice.

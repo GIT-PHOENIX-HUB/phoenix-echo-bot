@@ -610,7 +610,9 @@ export class TelegramAdapter {
     if (state === 'unsaved') {
       await this.bot.sendMessage(msg.chat.id, 'Your message was not run, because the bot could not write down that it has it. Please send it again. If this keeps coming, look at the disk of the bot.');
     } else if (state === 'new') {
-      const told = await request.tell((about, text) => this._sayAbout(about, text), `This message of yours is from before I started, so I did not run it: "${words}". If you still want it, send it again.`);
+      // Only right after the last run in this folder is it certain that no other copy had it.
+      const mayHaveRun = this.wasAlone || msg.stoodStill !== this.stoodStill;
+      const told = await request.tell((about, text) => this._sayAbout(about, text), `This message of yours is from before I started${mayHaveRun ? '' : ', so I did not run it'}: "${words}". ${mayHaveRun ? 'I may not have run it. Check first. ' : ''}If you still want it, send it again.`);
       request.close();
       if (!told) this._tellLater();
     }

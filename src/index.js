@@ -1549,15 +1549,17 @@ function saveCutShort(sessionId, userEntry = null) {
 async function handleMessage(sessionId, userMessage, context = {}) {
   if (context.audience === 'operator') {
     const requestId = context.requestId || randomUUID();
+    let givenUp = false;
     let stop;
     const stopped = new Promise((resolve) => {
       stop = () => {
+        givenUp = true;
         runningRequests.delete(requestId);
         void within(CUT_SHORT_WAIT_MS, saveCutShort(normalizeSessionId(sessionId))).catch(() => {}).then(() => resolve(STOPPED_IN_THE_MIDDLE));
       };
     });
     giveUp.add(stop);
-    return Promise.race([answerMessage(sessionId, userMessage, { ...context, requestId }), stopped]).finally(() => {
+    return Promise.race([answerMessage(sessionId, userMessage, { ...context, requestId, isGivenUp: () => givenUp }), stopped]).finally(() => {
       giveUp.delete(stop);
       runningRequests.delete(requestId);
     });
@@ -1609,7 +1611,11 @@ async function answerMessage(sessionId, userMessage, context) {
       systemPrompt,
       forCustomer: isCustomer,
       tools: isCustomer ? [] : tools,
-      executeToolCall: isCustomer ? null : executeToolCall,
+      executeToolCall: isCustomer ? null : async (...call) => {
+        // The operator was told to check what was done, so nothing more may be done after that.
+        if (context.isGivenUp?.()) throw new Error('Not run. The bot is stopping, and this request was given up');
+        return executeToolCall(...call);
+      },
       model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929',
       maxRequestRetries: Number(process.env.PHOENIX_MODEL_RETRIES || 3),
       retryBaseDelayMs: Number(process.env.PHOENIX_MODEL_RETRY_BASE_MS || 500),

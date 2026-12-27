@@ -115,15 +115,16 @@ export async function startStandInRuntime() {
 /**
  * Stand-in for the AI model. Records what it was sent and answers a fixed line.
  * Set `state.stopReason` and `state.text` to end an answer another way, and `state.delayMs` to answer late.
- * `state.toolCalls` lists commands: each is asked for once, as a call of the `exec` tool, before the usual answer.
+ * `state.toolCalls` lists commands: each is asked for once, as a call of the `exec` tool, before the usual answer, after `state.toolDelayMs`.
  */
 export async function startStandInModel() {
-  const state = { mode: 'ok', delayMs: 0, requests: [], toolCalls: [], stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
+  const state = { mode: 'ok', delayMs: 0, requests: [], toolCalls: [], toolDelayMs: 0, stopReason: 'end_turn', text: 'Stand-in answer: yes, we install EV chargers.' };
   const server = createServer(async (req, res) => {
     const body = await readJson(req);
     state.requests.push(body);
     const command = state.toolCalls.shift();
     if (command) {
+      if (state.toolDelayMs > 0) await new Promise((done) => { setTimeout(done, state.toolDelayMs).unref(); });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         id: 'msg_stand_in', type: 'message', role: 'assistant', model: 'stand-in', stop_reason: 'tool_use', stop_sequence: null,

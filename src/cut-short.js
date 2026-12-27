@@ -9,25 +9,37 @@ export const CUT_SHORT = 'This was cut short. Parts of it may have been done. Do
 
 const toolCalls = ({ role, content }) => (role === 'assistant' && Array.isArray(content) ? content.filter((block) => block?.type === 'tool_use') : []);
 
-/** The number of a request without an answer -> the place of its last entry. `running` has those that are being answered now. */
+const isAnswer = (entry) => entry.role === 'assistant' && toolCalls(entry).length === 0;
+const isToolResult = ({ content }) => Array.isArray(content) && content.some((block) => block?.type === 'tool_result');
+
+/** The requests without an answer: the number of each and the place of its last entry. `running` has those that are being answered now. */
 function openRequests(entries, running) {
   const last = new Map();
+  const open = [];
   entries.forEach((entry, at) => {
-    if (entry?.requestId && !entry.cutShort) last.set(entry.requestId, at);
+    if (entry?.cutShort) return;
+    if (entry?.requestId) {
+      last.set(entry.requestId, at);
+      return;
+    }
+    // Older versions saved no numbers. There a request goes on with what the assistant did for it, up to the next entry of another one.
+    if (entry?.role !== 'user' || isToolResult(entry)) return;
+    let end = at;
+    for (let next = entries[at + 1]; next && !next.requestId && (next.role === 'assistant' || isToolResult(next)); next = entries[end + 1]) end += 1;
+    if (!isAnswer(entries[end])) open.push([`older-${entry.ts}`, end]);
   });
   for (const [requestId, at] of last) {
-    const answered = entries[at].role === 'assistant' && toolCalls(entries[at]).length === 0;
     // Older versions saved an error without the number of its request.
     const next = entries[at + 1];
-    if (answered || running.has(requestId) || (next?.role === 'assistant' && !next.requestId)) last.delete(requestId);
+    if (!isAnswer(entries[at]) && !running.has(requestId) && !(next?.role === 'assistant' && !next.requestId)) open.push([requestId, at]);
   }
-  return last;
+  return open;
 }
 
 /** The lines that are still to be saved. Each request gets one, however often this is asked. */
 export function missingCutShortLines(entries, running, ts = new Date().toISOString()) {
   const saved = new Set(entries.filter((entry) => entry?.cutShort).map(({ requestId }) => requestId));
-  return [...openRequests(entries, running).keys()].filter((requestId) => !saved.has(requestId))
+  return [...new Map(openRequests(entries, running)).keys()].filter((requestId) => !saved.has(requestId))
     .map((requestId) => ({ role: 'assistant', content: CUT_SHORT, ts, requestId, cutShort: true }));
 }
 
@@ -36,7 +48,7 @@ export function missingCutShortLines(entries, running, ts = new Date().toISOStri
  * when two were cut short together. A tool call without its result gets one, because the AI provider refuses it otherwise.
  */
 export function withCutShortLines(entries, running) {
-  const places = new Set(openRequests(entries, running).values());
+  const places = new Set(openRequests(entries, running).map(([, at]) => at));
   return entries.flatMap((entry, at) => {
     if (entry?.cutShort) return [];
     if (!places.has(at)) return [entry];
