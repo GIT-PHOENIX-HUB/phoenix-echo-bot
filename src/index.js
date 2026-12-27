@@ -36,7 +36,9 @@ import { CronScheduler, createOvernightIntelJobs } from './cron.js';
 import { takeTelegramMiniAppFallback } from './miniapp-fallback.js';
 import { IntakeLedger } from './intake-ledger.js';
 import { IntakeStore, SentStore } from './intake-store.js';
-import { OpenMessages } from './open-messages.js';
+import { OpenMessages, STOPPED_IN_THE_MIDDLE, within } from './open-messages.js';
+import { claimWorkspace } from './one-copy.js';
+import { missingCutShortLines, withCutShortLines } from './cut-short.js';
 import { StaffAlerts } from './staff-alerts.js';
 import { CustomerLimits } from './customer-limits.js';
 import { createMediaHandler, createStaffDesk, createStaffSender } from './customer-messages.js';
@@ -100,6 +102,23 @@ logger.info('Phoenix Echo Gateway starting', {
   configPath 
 });
 reportGatewayToken();
+
+/** The end of a start that must not go on. Also in the log file, which is written a moment later than it is said. */
+async function refuseToStart(why) {
+  logger.critical(`THIS COPY OF THE BOT STOPS: ${why}`);
+  await new Promise((done) => { setTimeout(done, 200); });
+  process.exit(1);
+}
+
+// Before anything reads the records or talks to Telegram.
+const onlyCopy = await claimWorkspace(config.workspace, {
+  onWait: () => logger.warn('Another copy of the bot is running on this workspace. Waiting up to 20 seconds for it to stop', { workspace: config.workspace })
+});
+if (onlyCopy.taken) {
+  await refuseToStart(`another copy is already running on the same workspace (${config.workspace}). That one goes on and answers. `
+    + 'To start this one, stop the other one first');
+}
+if (onlyCopy.problem) logger.error('It could not be checked whether another copy of the bot is running. This one starts', { problem: onlyCopy.problem });
 
 const PORT = config.gateway.port;
 const BIND = String(config.gateway.bind || '127.0.0.1').trim();
@@ -337,6 +356,8 @@ if (teamsConfig.enabled && teamsConfig.appId) {
 // Initialize Telegram adapter if configured (with voice support)
 const telegramConfig = config.channels?.telegram || { enabled: false };
 let telegramStarted = Promise.resolve();
+let portIsOurs;
+const portTaken = new Promise((resolve) => { portIsOurs = resolve; });
 if (telegramConfig.enabled && !telegramConfig.botToken) logger.critical('TELEGRAM IS OFF: PHOENIX_TELEGRAM_BOT_TOKEN is not set');
 if (telegramConfig.enabled && telegramConfig.botToken) {
   try {
@@ -357,6 +378,9 @@ if (telegramConfig.enabled && telegramConfig.botToken) {
         staffAlerts.retryNow();
         void checkStaffAlerts();
       },
+      mayListen: portTaken, // a copy that cannot have its port takes no message
+      wasHereLately: onlyCopy.lately,
+      onListening: () => void onlyCopy.mark(),
       onMembership: (chatId) => { if (chatId === staffChatId()) void checkStaffAlerts(); },
       mediaHandler: mediaHandlerFor('telegram'),
       // Without a key nothing is transcribed or paid for, so nothing is counted.
@@ -381,6 +405,12 @@ const staffAlertsChecked = telegramStarted.then(checkStaffAlerts).catch((error) 
 });
 void intakeLedger.load();
 void openMessages.load();
+const runningRequests = new Set(); // numbers of operators' requests that are being answered
+const CUT_SHORT_WAIT_MS = 1000;
+let savingCutShort = Promise.resolve();
+void openMessages.leftOpen().then((requests) => Promise.all(
+  [...new Set(requests.map(({ chatId }) => `telegram-${chatId}`))].map((session) => saveCutShort(session))
+)).catch((error) => logger.error('It could not be saved that a request was cut short', { error: error.code || error.message }));
 void customerLimits.load();
 {
   const { exemptIds, ...limits } = config.customerLimits;
@@ -1209,7 +1239,7 @@ async function closeWebSocketClients(timeoutMs = 3000) {
 // under the 10 seconds many hosts give a program before they kill it.
 const STOP_WAIT_MS = 5000;
 const STOP_REPLY_MS = 2000;
-const giveUp = new Set(); // one for each customer answer under way
+const giveUp = new Set(); // one for each answer under way
 
 /** Let answers under way finish. Then customers get the 911 line instead, and staff the message. */
 async function finishAnswers() {
@@ -1497,10 +1527,43 @@ function normalizeModelContent(content) {
 }
 
 /**
+ * Save a line after each request in this conversation that a crash or a stop cut short, and then `userEntry`, the next request.
+ * One after the other, so that no line is saved twice. Resolves the conversation before `userEntry`, as the AI is to see it.
+ */
+function saveCutShort(sessionId, userEntry = null) {
+  const work = savingCutShort.then(async () => {
+    const running = new Set(runningRequests); // before the load, because one may finish meanwhile
+    const entries = await sessionManager.load(sessionId);
+    const lines = missingCutShortLines(entries, running);
+    if (userEntry) runningRequests.add(userEntry.requestId);
+    if (lines.length > 0 || userEntry) await sessionManager.append(sessionId, ...lines, ...(userEntry ? [userEntry] : []));
+    return withCutShortLines(entries, running);
+  });
+  savingCutShort = work.catch(() => {});
+  return work;
+}
+
+/**
  * Handle incoming message - core agent loop
  */
 async function handleMessage(sessionId, userMessage, context = {}) {
-  if (context.audience === 'operator') return answerMessage(sessionId, userMessage, context);
+  if (context.audience === 'operator') {
+    const requestId = context.requestId || randomUUID();
+    let givenUp = false;
+    let stop;
+    const stopped = new Promise((resolve) => {
+      stop = () => {
+        givenUp = true;
+        runningRequests.delete(requestId);
+        void within(CUT_SHORT_WAIT_MS, saveCutShort(normalizeSessionId(sessionId))).catch(() => {}).then(() => resolve(STOPPED_IN_THE_MIDDLE));
+      };
+    });
+    giveUp.add(stop);
+    return Promise.race([answerMessage(sessionId, userMessage, { ...context, requestId, isGivenUp: () => givenUp }), stopped]).finally(() => {
+      giveUp.delete(stop);
+      runningRequests.delete(requestId);
+    });
+  }
   // An error, so the channel gives the 911 line and staff get the message.
   if (isShuttingDown) throw new Error('The bot is stopping');
   return new Promise((resolve, reject) => {
@@ -1526,16 +1589,19 @@ async function answerMessage(sessionId, userMessage, context) {
   });
 
   // Load prior conversation state and keep conversational turns (including tool turns).
-  const prior = await sessionManager.load(safeSessionId);
+  const userEntry = { role: 'user', content: userMessage, ts: new Date().toISOString(), requestId };
+  // What a crash cut short gets its line now at the latest, and the AI sees it in any case.
+  const prior = isCustomer
+    ? await sessionManager.load(safeSessionId)
+    : await saveCutShort(safeSessionId, userEntry);
   // A declined question stays on file but is not sent again: the model would keep declining.
   const declined = new Set(prior.filter((m) => m?.declined).map((m) => m.requestId));
   const history = prior
     .filter((m) => m && !(m.requestId && declined.has(m.requestId)) && (m.role === 'user' || m.role === 'assistant') && isModelContent(m.content))
     .map((m) => ({ role: m.role, content: normalizeModelContent(m.content) }));
 
-  const userEntry = { role: 'user', content: userMessage, ts: new Date().toISOString(), requestId };
   history.push({ role: 'user', content: userMessage });
-  await sessionManager.append(safeSessionId, userEntry);
+  if (isCustomer) await sessionManager.append(safeSessionId, userEntry);
 
   try {
     // Customers never get the private workspace prompt or tools that act on this host.
@@ -1545,7 +1611,11 @@ async function answerMessage(sessionId, userMessage, context) {
       systemPrompt,
       forCustomer: isCustomer,
       tools: isCustomer ? [] : tools,
-      executeToolCall: isCustomer ? null : executeToolCall,
+      executeToolCall: isCustomer ? null : async (...call) => {
+        // The operator was told to check what was done, so nothing more may be done after that.
+        if (context.isGivenUp?.()) throw new Error('Not run. The bot is stopping, and this request was given up');
+        return executeToolCall(...call);
+      },
       model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929',
       maxRequestRetries: Number(process.env.PHOENIX_MODEL_RETRIES || 3),
       retryBaseDelayMs: Number(process.env.PHOENIX_MODEL_RETRY_BASE_MS || 500),
@@ -1561,20 +1631,15 @@ async function answerMessage(sessionId, userMessage, context) {
         ? result.generatedTurns
         : [{ role: 'assistant', content: response }];
 
-    for (const turn of generatedTurns) {
-      const role = turn?.role === 'user' ? 'user' : 'assistant';
-      const content = normalizeModelContent(turn?.content);
-      if (!isModelContent(content)) {
-        continue;
-      }
-      await sessionManager.append(safeSessionId, {
-        role,
-        content,
+    await sessionManager.append(safeSessionId, ...generatedTurns
+      .map((turn) => ({ role: turn?.role === 'user' ? 'user' : 'assistant', content: normalizeModelContent(turn?.content) }))
+      .filter(({ content }) => isModelContent(content))
+      .map((turn) => ({
+        ...turn,
         ts: new Date().toISOString(),
         requestId,
         ...(result.stopReason === 'refusal' ? { declined: true } : {})
-      });
-    }
+      })));
     await sessionManager.snapshot(safeSessionId);
 
     logEvent('info', 'message_completed', {
@@ -1596,6 +1661,7 @@ async function answerMessage(sessionId, userMessage, context) {
       role: 'assistant',
       content: friendly,
       ts: new Date().toISOString(),
+      requestId,
       error: true
     };
 
@@ -1620,10 +1686,17 @@ const staffAlertsLine = () => {
   if (problem === NOT_CHECKED) return 'NOT CHECKED YET, see the log';
   return problem ? 'OFF - NO PERSON IS TOLD ABOUT CUSTOMER REQUESTS' : 'on';
 };
+const noPort = (error) => {
+  void refuseToStart(`port ${PORT} cannot be used (${error.code || error.message}). Is another copy of the bot running?`);
+};
+wss.once('error', noPort); // it hands on what goes wrong with the server
 server.listen(PORT, BIND, async () => {
+  wss.off('error', noPort);
+  portIsOurs();
   const sessions = await sessionManager.list();
   // So that the banner says what is true, not what was hoped for.
-  await Promise.race([staffAlertsChecked, new Promise((done) => { setTimeout(done, BANNER_WAIT_MS).unref(); })]);
+  const checked = staffAlertsChecked.then(() => messageRouter.adapters.get('telegram')?.lookedFirst);
+  await Promise.race([checked, new Promise((done) => { setTimeout(done, BANNER_WAIT_MS).unref(); })]);
   console.log(`
 ╔═══════════════════════════════════════════════════════════╗
 ║                   PHOENIX ECHO GATEWAY                    ║
@@ -1636,7 +1709,7 @@ server.listen(PORT, BIND, async () => {
 ║  Sessions:  ${sessions.length}                                           ║
 ║  Auth:      ${authConfig.authMode} (${authConfig.authSource.substring(0, 28)}...) ║
 ║  Staff side: ${gatewayGate.problem() ? 'CLOSED - SET PHOENIX_GATEWAY_TOKEN' : 'open with the token'}
-║  Telegram: ${telegramProblem() ? `OFF - ${telegramProblem()}` : `on, as @${telegramConfig.botUsername}`}
+║  Telegram: ${messageRouter.adapters.get('telegram')?.waiting ? 'WAITS - ANOTHER COPY OF THE BOT ANSWERS, see the log' : telegramProblem() ? `OFF - ${telegramProblem()}` : `on, as @${telegramConfig.botUsername}`}
 ║  Staff alerts: ${staffAlertsLine()}
 ║  Model:     ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929'}
 ╠═══════════════════════════════════════════════════════════╣

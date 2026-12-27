@@ -36,7 +36,11 @@ It talks to real customers, and its operator assistant can run commands on the h
 - Every customer message, whatever its kind, is on the disk before Telegram is told that the bot has it (`_askTelegram` in
   `src/adapters/telegram-adapter.js`) and before the assistant is asked (`src/open-messages.js`) and crossed off only after the
   reply went out. What a stop or a crash cuts short goes to staff at the next start, once, and never to the assistant.
-- What an operator writes on Telegram never runs twice: its number is on the disk before it runs, and when that fails it does not run (`_mayRun`).
+- What an operator writes on Telegram never runs twice: its number is on the disk before it runs, and when that fails it does not run (`_takeRequest`).
+  It is crossed off after the answer went out. What is left open is told to the operator once and never run. One from before the start is not run either.
+  In the conversation a line after it tells the assistant that it was cut short (`src/cut-short.js`).
+- Only one copy of the bot takes messages: a lock on the workspace (`src/one-copy.js`), and `_listen` for another folder with the same token.
+  Nothing left behind by a dead copy may ever keep the bot from starting.
 - A WhatsApp message of an unknown kind is answered and passed to staff. Only the kinds listed in `NOT_A_MESSAGE`
   (`src/channels/whatsapp-policy.js`) stay silent, each with its reason.
 - Do not tune the rules on `round3_locked` in `tests/fixtures/danger-messages.json`. To measure a change honestly, have writers who
