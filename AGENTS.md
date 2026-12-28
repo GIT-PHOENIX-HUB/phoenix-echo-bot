@@ -59,6 +59,8 @@ It talks to real customers, and its operator assistant can run commands on the h
 
 ## Working here
 - Node 22, plain JavaScript modules. `PUPPETEER_SKIP_DOWNLOAD=1 npm ci`, then `npm run check`.
+- A new setting needs a line in `.env.example`, and a removed one leaves it. `npm run settings` (`scripts/check-settings.js`) checks this.
+  Write `process.env.NAME` with the full name where it is read; the check refuses anything it would have to follow.
 - Tests use the built-in `node:test`. Write the failing test first.
 - `tests/helpers/stand-ins.js` has a stand-in runtime, AI model and Telegram server, and starts the
   real gateway against them. Use those, never a real service or a paid key.

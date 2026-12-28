@@ -4,7 +4,7 @@
 Email in/out of the hub (company mailboxes).
 
 ## Current state — SCAFFOLD (honest)
-`src/channels/outlook.js` (~43 lines) is a stub: enable-gate + logs only; Graph client, mail subscription, parse/route/reply are `TODO`. env slots exist for an IMAP/SMTP path (`PHOENIX_EMAIL_*`) but nothing consumes them yet.
+`src/channels/outlook.js` (~43 lines) is a stub: enable-gate + logs only; Graph client, mail subscription, parse/route/reply are `TODO`. Names are planned for an IMAP/SMTP path (`PHOENIX_EMAIL_*`, below) but nothing reads them yet, so they are not in `.env.example`.
 **Do not enable expecting behavior — there is none.** The working email estate today is the PowerShell Mail Courier fleet (separate system, own runbooks); any build here must reconcile with it (registered cross-lane question) and follow draft-first/never-auto-send.
 
 ## Config slots (names only, currently unread by code)
