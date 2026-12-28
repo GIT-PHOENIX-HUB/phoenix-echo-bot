@@ -1,16 +1,42 @@
 /**
  * Does .env.example name every setting the code reads, and nothing else? Run by CI: npm run settings
  *
- * JavaScript is read as code, not as text, so a name in a comment does not count. Tests and the archive are left out.
- * What it cannot see: settings a package in node_modules reads by itself.
+ * In JavaScript only process.env.NAME counts, with the name written out right there (also ['NAME'], 'NAME' in process.env
+ * and const { NAME } = process.env). Everything else done with process.env fails the check: the script does not follow it.
+ * A line that cannot be written that way is reviewed by a person and listed in REVIEWED.
+ *
+ * Also looked at, by simple text patterns: shell, PowerShell, Python, compose, workflow, Dockerfile and .service files, the
+ * scripts in package.json, and "env:NAME" in JSON.
+ *
+ * Not looked at: see NOT_COVERED, which is printed with every pass.
  */
 import { readdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Linter } from 'eslint';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const LEFT_OUT = new Set(['node_modules', '.git', 'archive', 'tests']);
+
+const NOT_COVERED = `Not covered:
+- the top folders tests/ and archive/, *.test.js anywhere, and packages in node_modules
+- kinds of files not named at the top of scripts/check-settings.js, such as web pages, .env files and scripts without an extension
+- "env:NAME" in a config file outside this repository
+- code made while running (eval), and programs the bot starts
+- outside JavaScript: names put together while running, and names the same file also sets`;
+
+/** Lines in JavaScript that look a setting up by a name in a variable. Each entry is good for one place, as long as the line stays as it is. */
+const REVIEWED = [
+  {
+    file: 'src/config.js',
+    line: "return process.env[envKey] || '';",
+    why: 'the name comes from "env:NAME" in a config file; those in this repository are found as text'
+  },
+  {
+    file: 'src/config.js',
+    line: 'const asked = Number(process.env[envKey] ?? value?.[key]);',
+    why: 'the names are the quoted words in CUSTOMER_LIMIT_ENV; all quoted words like THIS_ONE in a reviewed file are taken for settings'
+  }
+];
 
 /** Read by our code, but never set in the .env file. */
 const NOT_IN_ENV_FILE = {
@@ -23,11 +49,11 @@ const NOT_IN_ENV_FILE = {
 };
 
 const NAME = /^[A-Z][A-Z0-9_]*$/;
-const NAME_WITH_LINE = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/; // a quoted word like this is taken for a setting where names are looked up
+const NAME_WITH_LINE = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/;
 
-function listFiles(dir) {
+function listFiles(dir, leftOut = ['node_modules', '.git']) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (LEFT_OUT.has(entry.name)) return [];
+    if (leftOut.includes(entry.name)) return [];
     const path = join(dir, entry.name);
     return entry.isDirectory() ? listFiles(path) : entry.isFile() ? [path] : [];
   });
@@ -56,7 +82,6 @@ function nodesOf(tree) {
   return nodes;
 }
 
-const isFunction = (node) => /Function/.test(node.type);
 const textOf = (node) => (node?.type === 'Literal' && typeof node.value === 'string' ? node.value
   : node?.type === 'TemplateLiteral' && node.expressions.length === 0 ? node.quasis[0].value.cooked : undefined);
 /** The name in `a.name`, `a['name']` or `{ name: ... }`; undefined when it is only known while running. */
@@ -64,143 +89,86 @@ const keyOf = (node) => {
   const key = node.type === 'MemberExpression' ? node.property : node.key;
   return node.computed ? textOf(key) : key?.name ?? textOf(key);
 };
-const calledName = (call) => (call.callee.type === 'MemberExpression' ? keyOf(call.callee) : call.callee.name);
-function functionName(node) {
-  const { parent } = node;
-  return node.id?.name ?? (parent.type === 'VariableDeclarator' ? parent.id.name
-    : parent.type === 'Property' || parent.type === 'MethodDefinition' ? keyOf(parent) : undefined);
+const PROCESS = /^(node:)?process$/;
+const GLOBAL = /^(globalThis|global)$/;
+/** `a` in `x.a` and `{ a: 1 }` is only a name, not the variable a. */
+const isOnlyAName = (node, { parent } = node) => !parent.computed && !parent.shorthand
+  && ((parent.type === 'MemberExpression' && parent.property === node) || (/^(Property|MethodDefinition|PropertyDefinition)$/.test(parent.type) && parent.key === node));
+
+/** The names of the settings read at this `process.env`, or undefined when they are not written out right there. */
+function namesAt(env) {
+  const { parent } = env;
+  if (parent.type === 'MemberExpression' && parent.object === env) {
+    const above = parent.parent;
+    const onlyWritten = (above.type === 'AssignmentExpression' && above.operator === '=' && above.left === parent)
+      || (above.type === 'UnaryExpression' && above.operator === 'delete');
+    return onlyWritten ? [] : [keyOf(parent)];
+  }
+  if (parent.type === 'BinaryExpression' && parent.operator === 'in' && parent.right === env) return [textOf(parent.left)];
+  const pattern = parent.type === 'VariableDeclarator' ? parent.id
+    : parent.type === 'AssignmentExpression' && parent.parent.type === 'ExpressionStatement' ? parent.left : undefined;
+  return pattern?.type === 'ObjectPattern' ? pattern.properties.map((property) => (property.key ? keyOf(property) : undefined)) : undefined;
 }
 
-/** Settings read by all JavaScript files together, as [name, file, line]. `files`: path -> text. */
-function readJavaScript(files) {
+/** Settings read in one JavaScript file as [name, line], and the lines where the name cannot be told. */
+function readJavaScript(text, reviewedLines) {
+  const { tree, line } = parse(text);
+  if (!tree) return { found: [], unclear: [line], unused: reviewedLines };
+  const nodes = nodesOf(tree);
   const found = [];
-  const unclear = [];
-  const parsed = [];
-  for (const [file, text] of files) {
-    const { tree, line } = parse(text);
-    if (tree) parsed.push({ file, nodes: nodesOf(tree), env: new Set(), process: new Set(['process']) });
-    else unclear.push([file, line]);
-  }
-  const functions = parsed.flatMap((one) => one.nodes.filter(isFunction).map((node) => ({ one, node, name: functionName(node) })));
-  const helpers = new Set(); // functions that look up a setting by a name they are given
-  const sharedEnv = new Set(); // exported other names for process.env
-  let size = -1;
-  const isProcess = (node, one) => (node?.type === 'Identifier' && one.process.has(node.name))
-    || (node?.type === 'MemberExpression' && keyOf(node) === 'process' && ['globalThis', 'global'].includes(node.object.name));
-  const isEnv = (node, one) => (node?.type === 'Identifier' && one.env.has(node.name))
-    || (node?.type === 'MemberExpression' && keyOf(node) === 'env' && isProcess(node.object, one))
-    || (node?.type === 'LogicalExpression' && isEnv(node.left, one));
-  const patternNames = (pattern, one, note) => {
-    for (const property of pattern.properties) if (property.key && keyOf(property)) note(keyOf(property), property);
-  };
+  const refused = [];
+  // The plugins have a function of their own called process. There the bare word is that function, never Node's process.
+  const ownProcess = tree.body.some((node) => node.type === 'FunctionDeclaration' && PROCESS.test(node.id.name));
+  for (const node of nodes) {
+    const { parent } = node;
+    const at = node.loc.start.line;
+    const word = textOf(node);
 
-  // First who is who. Repeated until nothing new turns up, because one name can lead to the next.
-  const total = () => helpers.size + sharedEnv.size + parsed.reduce((sum, one) => sum + one.env.size + one.process.size, 0);
-  while (size !== total()) {
-    size = total();
-    for (const one of parsed) {
-      const meet = (target, value) => {
-        if (isEnv(value, one)) {
-          if (target.type === 'Identifier') one.env.add(target.name);
-        } else if (isProcess(value, one) && target.type === 'ObjectPattern') {
-          for (const property of target.properties) {
-            const inner = property.value?.left ?? property.value;
-            if (property.key && keyOf(property) === 'env' && inner.type === 'Identifier') one.env.add(inner.name);
-          }
-        }
-      };
-      for (const node of one.nodes) {
-        if (node.type === 'VariableDeclarator' && node.init) {
-          meet(node.id, node.init);
-          if (node.id.name && one.env.has(node.id.name) && node.parent.parent.type === 'ExportNamedDeclaration') sharedEnv.add(node.id.name);
-        } else if (node.type === 'AssignmentPattern' || (node.type === 'AssignmentExpression' && node.operator === '=')) {
-          meet(node.left, node.right);
-        } else if (node.type === 'ExportSpecifier' && one.env.has(node.local.name)) {
-          sharedEnv.add(node.exported.name);
-        } else if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') {
-          const from = node.parent.source.value;
-          const name = node.imported?.name;
-          if (/^(node:)?process$/.test(from)) (name === 'env' ? one.env : one.process).add(node.local.name);
-          else if (from.startsWith('.') && sharedEnv.has(name)) one.env.add(node.local.name);
-          if (helpers.has(name)) helpers.add(node.local.name);
-        } else if (node.type === 'CallExpression') {
-          // process.env handed to one of our functions: its parameter is process.env there.
-          for (const [index, argument] of node.arguments.entries()) {
-            if (!isEnv(argument, one)) continue;
-            for (const fn of functions) {
-              const parameter = fn.name && fn.name === calledName(node) ? fn.node.params[index] : undefined;
-              if (parameter?.type === 'Identifier') fn.one.env.add(parameter.name);
-            }
-          }
-        }
-        const looksUp = node.type === 'MemberExpression' && isEnv(node.object, one) && keyOf(node) === undefined;
-        const passesOn = node.type === 'CallExpression' && helpers.has(calledName(node))
-          && node.arguments.some((argument) => textOf(argument) === undefined);
-        if (looksUp || passesOn) {
-          for (let up = node.parent; up; up = up.parent) if (isFunction(up) && functionName(up)) helpers.add(functionName(up));
-        }
-      }
+    // "env:NAME" is how a config file points to a setting.
+    if (/^env:./.test(word) && NAME.test(word.slice(4))) found.push([word.slice(4), at]);
+    if (word === 'env:' && parent.type === 'BinaryExpression' && parent.operator === '+') refused.push(at);
+    if (node.type === 'TemplateLiteral' && node.expressions.length && node.quasis[0].value.cooked?.startsWith('env:')) refused.push(at);
+
+    // process loaded as a module is fine only under its own name.
+    if (PROCESS.test(word) && !(parent.type === 'MemberExpression' && GLOBAL.test(parent.object.name))) {
+      const ownName = parent.type === 'ImportDeclaration' && parent.specifiers.every((one) => one.type === 'ImportDefaultSpecifier' && one.local.name.match(PROCESS));
+      if (!ownName) refused.push(at);
+    }
+
+    if (node.type !== 'Identifier' || isOnlyAName(node) || parent.type === 'ImportDefaultSpecifier') continue;
+    let variable = node;
+    if (GLOBAL.test(node.name)) {
+      if (parent.type === 'UnaryExpression' && parent.operator === 'typeof') continue;
+      const key = parent.type === 'MemberExpression' ? keyOf(parent) : undefined;
+      if (key === undefined || GLOBAL.test(key)) refused.push(at);
+      if (!PROCESS.test(key)) continue;
+      variable = parent;
+    } else if (!PROCESS.test(node.name)) continue;
+
+    // `variable` is process. Only process.something with a known name may be done with it.
+    const above = variable.parent;
+    if (above.type === 'UnaryExpression' && above.operator === 'typeof') continue;
+    const key = above.type === 'MemberExpression' && above.object === variable ? keyOf(above) : undefined;
+    if (key === undefined && !(ownProcess && variable === node)) refused.push(at);
+    if (key !== 'env') continue;
+    for (const name of namesAt(above) ?? [undefined]) {
+      if (name !== undefined && NAME.test(name)) found.push([name, above.loc.start.line]);
+      else refused.push(above.loc.start.line);
     }
   }
 
-  // Then what is read.
-  for (const one of parsed) {
-    const note = (name, node) => found.push([name, one.file, node.loc.start.line]);
-    const quoted = (nodes) => nodes.forEach((node) => { if (NAME_WITH_LINE.test(textOf(node))) note(textOf(node), node); });
-    /** Property names like MADE_UP in this file and the files it imports: a schema, or a list of settings. */
-    const keysNearby = () => {
-      const near = one.nodes.filter((node) => node.type === 'ImportDeclaration').map((node) => resolve('/', dirname(one.file), node.source.value));
-      for (const other of parsed.filter((candidate) => candidate === one || near.includes(resolve('/', candidate.file)))) {
-        for (const node of other.nodes) {
-          if ((node.type === 'Property' || node.type === 'MemberExpression') && NAME_WITH_LINE.test(keyOf(node))) found.push([keyOf(node), other.file, node.loc.start.line]);
-        }
-      }
-    };
-    for (const node of one.nodes) {
-      const { parent } = node;
-      if (/^env:/.test(textOf(node)) && NAME.test(textOf(node).slice(4))) note(textOf(node).slice(4), node);
-      if (node.type === 'CallExpression' && helpers.has(calledName(node))) {
-        for (const argument of node.arguments) {
-          if (NAME.test(textOf(argument))) note(textOf(argument), argument);
-          else quoted(nodesOf(argument).slice(1));
-          argument.parent = node;
-        }
-      }
-      if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && isProcess(node.init, one)) {
-        for (const property of node.id.properties) if (property.value?.type === 'ObjectPattern' && keyOf(property) === 'env') patternNames(property.value, one, note);
-      }
-      if (!isEnv(node, one) || parent.type === 'LogicalExpression') {
-        if (!(node.type === 'LogicalExpression' && isEnv(node, one))) continue;
-      }
-      if (parent.type === 'MemberExpression' && parent.object === node) {
-        const above = parent.parent;
-        const onlyWritten = (above.type === 'AssignmentExpression' && above.operator === '=' && above.left === parent)
-          || (above.type === 'UnaryExpression' && above.operator === 'delete');
-        if (onlyWritten) continue;
-        const name = keyOf(parent);
-        if (name !== undefined) note(name, parent);
-        else if (['TemplateLiteral', 'BinaryExpression'].includes(parent.property.type)) unclear.push([one.file, parent.loc.start.line]);
-        else quoted(one.nodes);
-      } else if (parent.type === 'BinaryExpression' && parent.operator === 'in') {
-        if (textOf(parent.left) !== undefined) note(textOf(parent.left), parent);
-        else quoted(one.nodes);
-      } else if ((parent.type === 'VariableDeclarator' && parent.init === node) || (parent.right === node && /^Assignment/.test(parent.type))) {
-        const target = parent.id ?? parent.left;
-        if (target.type === 'ObjectPattern') patternNames(target, one, note);
-      } else if (parent.type === 'CallExpression' && parent.arguments.includes(node)) {
-        const ours = functions.filter((fn) => fn.name && fn.name === calledName(parent));
-        const parameters = ours.map((fn) => [fn.one, fn.node.params[parent.arguments.indexOf(node)]]);
-        for (const [there, parameter] of parameters) {
-          const pattern = parameter?.left ?? parameter;
-          if (pattern?.type === 'ObjectPattern') patternNames(pattern, there, (name, at) => found.push([name, there.file, at.loc.start.line]));
-        }
-        if (ours.length === 0) keysNearby();
-      } else if (parent.type === 'SpreadElement' || parent.type === 'ReturnStatement' || (parent.type === 'Property' && parent.value === node && parent.parent.type === 'ObjectExpression')) {
-        keysNearby();
-      }
-    }
+  const lines = text.split('\n');
+  const unused = [...reviewedLines];
+  const unclear = refused.filter((at) => {
+    const index = unused.indexOf(lines[at - 1].trim());
+    if (index < 0) return true;
+    unused.splice(index, 1);
+    return false;
+  });
+  if (unused.length < reviewedLines.length) {
+    for (const node of nodes) if (NAME_WITH_LINE.test(textOf(node))) found.push([textOf(node), node.loc.start.line]);
   }
-  return { found, unclear };
+  return { found, unclear, unused };
 }
 
 // ---- Everything else ----
@@ -212,41 +180,57 @@ function shellNames(text, setHere) {
   const own = new Set(matches(code, setHere).map(([name]) => name));
   return matches(code, /(?<![\\$])\$\{?([A-Z][A-Z0-9_]*)\b/g).filter(([name]) => !own.has(name));
 }
+const SET_IN_SHELL = /(?:^|[\s;(])(?:for |read (?:-\S+ )*(?:"[^"]*" )?)?([A-Z][A-Z0-9_]*)(?==| in |$)/gm;
 
-function readOther(path, text) {
-  const name = basename(path);
-  if (/\.(ba|z)?sh$/.test(name)) return shellNames(text, /(?:^|[\s;(])(?:for |read (?:-\S+ )*(?:"[^"]*" )?)?([A-Z][A-Z0-9_]*)(?==| in |$)/gm);
-  if (/^(docker-)?compose.*\.ya?ml$/.test(name)) {
-    return [...shellNames(text, /(?!)()/g), ...matches(text, /^\s*-\s*["']?([A-Z][A-Z0-9_]*)["']?\s*$/gm)];
-  }
-  if (/\.github\/workflows\/.*\.ya?ml$/.test(path)) {
-    return [...shellNames(text, /(?:^|\s)([A-Z][A-Z0-9_]*)(?=:|=)/gm), ...matches(text, /\b(?:secrets|vars)\.([A-Z][A-Z0-9_]*)/g)];
-  }
-  if (/\.ps1$/.test(name)) return matches(text.replace(/^\s*#.*$/gm, ''), /\$\{?env:([A-Za-z_]\w*)/gi);
-  if (/\.py$/.test(name)) return matches(text.replace(/^\s*#.*$/gm, ''), /\b(?:environ(?:\.get\(|\[)|getenv\()\s*["'](\w+)["']/g);
-  if (/\.json$/.test(name)) return matches(text, /"env:\s*([A-Z][A-Z0-9_]*)\s*"/g);
-  return [];
+const jsonNames = (text) => matches(text, /"env:\s*([A-Z][A-Z0-9_]*)\s*"/g);
+/** The scripts of a package.json, each read by itself. */
+function packageScripts(text) {
+  return Object.values(JSON.parse(text).scripts ?? {}).flatMap((script) => {
+    const line = text.slice(0, Math.max(0, text.indexOf(JSON.stringify(script)))).split('\n').length;
+    return [...shellNames(script, SET_IN_SHELL), ...matches(script, /\bprocess\.env\.([A-Z][A-Z0-9_]*)/g)].map(([name]) => [name, line]);
+  });
 }
 
+/** For each kind of file: how the settings in it are found, as [name, line]. */
+const OTHER_FILES = [
+  [/\.(ba|z)?sh$/, (text) => shellNames(text, SET_IN_SHELL)],
+  [/(^|\/)(docker-)?compose[^/]*\.ya?ml$/, (text) => [...shellNames(text, /(?!)()/g), ...matches(text, /^\s*-\s*["']?([A-Z][A-Z0-9_]*)["']?\s*$/gm)]],
+  [/\.github\/workflows\/.*\.ya?ml$/, (text) => [
+    ...shellNames(text, /(?:^|\s)([A-Z][A-Z0-9_]*)(?=:|=)/gm), ...matches(text, /\b(?:secrets|vars)\.([A-Z][A-Z0-9_]*)/g)
+  ]],
+  [/(^|\/)(Dockerfile|Containerfile)(\.[^/]*)?$|\.Dockerfile$/i, (text) => shellNames(text, /(?:^(?:ARG|ENV)\s+|\s(?=\w+=))([A-Z][A-Z0-9_]*)/gm)],
+  [/\.service$/, (text) => [
+    ...shellNames(text, /[\s="']([A-Z][A-Z0-9_]*)(?==)/g),
+    ...matches(text, /^PassEnvironment=(.*)$/gm).flatMap(([names, line]) => names.trim().split(/\s+/).filter((name) => NAME.test(name)).map((name) => [name, line]))
+  ]],
+  [/\.ps1$/, (text) => matches(text.replace(/^\s*#.*$/gm, ''), /\$\{?env:([A-Za-z_]\w*)/gi)],
+  [/\.py$/, (text) => matches(text.replace(/^\s*#.*$/gm, ''), /\b(?:environ(?:\.get\(|\[)|getenv\()\s*["'](\w+)["']/g)],
+  [/(^|\/)package\.json$/, (text) => [...packageScripts(text), ...jsonNames(text)]],
+  [/\.json$/, jsonNames]
+];
+
 /** Every setting the code under `root` reads: name -> first place. `unclear`: places where the name cannot be told. */
-export function readSettings(root = ROOT) {
-  const scripts = new Map();
+export function readSettings(root = ROOT, reviewed = root === ROOT ? REVIEWED : []) {
   const found = [];
   const unclear = [];
-  for (const path of listFiles(root)) {
+  const unused = new Set(reviewed.map(({ file }) => file));
+  for (const path of listFiles(root, ['node_modules', '.git', 'tests', 'archive'])) {
     const file = relative(root, path).replaceAll('\\', '/');
     if (/\.test\.[cm]?js$/.test(file)) continue;
-    if (/\.[cm]?jsx?$/.test(file)) scripts.set(file, readFileSync(path, 'utf8'));
-    else if (/\.[cm]?tsx?$/.test(file)) unclear.push([file, 1]); // no TypeScript here yet; this script would have to learn it
-    else for (const [name, line] of readOther(file, /\.(json|ya?ml|ps1|py|(ba|z)?sh)$/.test(file) ? readFileSync(path, 'utf8') : '')) found.push([name, file, line]);
+    const add = ([name, line]) => found.push([name, `${file}:${line}`]);
+    if (/\.[cm]?jsx?$/.test(file)) {
+      const code = readJavaScript(readFileSync(path, 'utf8'), reviewed.filter((one) => one.file === file).map(({ line }) => line));
+      code.found.forEach(add);
+      unclear.push(...code.unclear.map((line) => `${file}:${line}`));
+      if (code.unused.length === 0) unused.delete(file);
+    } else if (/\.[cm]?tsx?$/.test(file)) unclear.push(`${file}:1`); // no TypeScript here yet; this script would have to learn it
+    else OTHER_FILES.find(([kind]) => kind.test(file))?.[1](readFileSync(path, 'utf8')).forEach(add);
   }
-  const code = readJavaScript(scripts);
+  unclear.push(...[...unused].map((file) => `${file} (reviewed line not found)`));
 
   const read = new Map();
-  for (const [name, file, line] of [...code.found, ...found]) {
-    if (!Object.hasOwn(NOT_IN_ENV_FILE, name) && !read.has(name)) read.set(name, `${file}:${line}`);
-  }
-  return { read, unclear: [...code.unclear, ...unclear].map(([file, line]) => `${file}:${line}`) };
+  for (const [name, place] of found) if (!Object.hasOwn(NOT_IN_ENV_FILE, name) && !read.has(name)) read.set(name, place);
+  return { read, unclear };
 }
 
 export function compare({ read, unclear }, example) {
@@ -265,11 +249,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { read, missing, unread, twice, unclear } = compare(readSettings(), readFileSync(process.argv[2] || join(ROOT, '.env.example'), 'utf8'));
   const problems = [
     ...[...missing].map(([name, place]) => `${name} is read at ${place} but is not in .env.example`),
-    ...unread.map((name) => `${name} is in .env.example but nothing reads it`),
+    ...unread.map((name) => `${name} is in .env.example but nothing that was looked at reads it`),
     ...twice.map((name) => `${name} is in .env.example twice`),
-    ...unclear.map((place) => `${place}: this script cannot tell which setting is read here. Write the full name in the code`)
+    ...unclear.map((place) => `${place}: this script cannot tell which setting is read here. Write process.env.NAME, with the full name, or have the line reviewed and add it to REVIEWED in scripts/check-settings.js`)
   ];
   for (const problem of problems) console.error(problem);
-  console.log(problems.length ? `${problems.length} to fix` : `.env.example names all ${read.size} settings the code reads, and nothing else`);
+  console.log(problems.length ? `${problems.length} to fix` : `.env.example names all ${read.size} settings found in the code, and nothing else\n${NOT_COVERED}`);
   process.exitCode = problems.length ? 1 : 0;
 }
